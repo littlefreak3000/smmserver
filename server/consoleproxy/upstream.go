@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -306,14 +307,31 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var wg sync.WaitGroup
+	var (
+		wg                sync.WaitGroup
+		toHost, toConsole int64
+		firstMu           sync.Mutex
+		first             string
+		started           = time.Now()
+	)
 
 	wg.Add(2)
 
-	pipe := func(dst, src net.Conn) {
+	// * pipe copies one direction and counts the bytes, so a log of the tunnel says what went through it (how much the
+	// * console sent, how much the host answered and which side ended it first): enough to tell a refused connection from a
+	// * download that completed, though the traffic itself is encrypted
+	pipe := func(dst, src net.Conn, name string, count *int64) {
 		defer wg.Done()
 
-		io.Copy(dst, src) //nolint:errcheck
+		n, _ := io.Copy(dst, src) //nolint:errcheck
+
+		atomic.AddInt64(count, n)
+
+		firstMu.Lock()
+		if first == "" {
+			first = name
+		}
+		firstMu.Unlock()
 
 		// * when one side is done, end the other so both copies finish
 		if tc, ok := dst.(interface{ CloseWrite() error }); ok {
@@ -323,10 +341,13 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	go pipe(up, conn)
-	go pipe(conn, up)
+	go pipe(up, conn, "the console", &toHost)
+	go pipe(conn, up, "the host", &toConsole)
 
 	wg.Wait()
 	conn.Close()
 	up.Close()
+
+	p.cfg.Logf("proxy: tunnel to %s ended after %d ms: the console sent %d bytes, the host sent %d bytes; %s closed it first",
+		hostport, time.Since(started).Milliseconds(), atomic.LoadInt64(&toHost), atomic.LoadInt64(&toConsole), first)
 }
