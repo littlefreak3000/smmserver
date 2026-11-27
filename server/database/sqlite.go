@@ -141,6 +141,16 @@ func Connect(path string) {
 		globals.Logger.Warningf("Could not move the ID counter of uploaded levels: %s", err.Error())
 	}
 
+	// * a local player may share a player ID with some archived creator or record holder (see pidremap.go)
+	moved, err := SeparateAllAccounts(DB)
+	for _, m := range moved {
+		globals.Logger.Warning(m)
+	}
+
+	if err != nil {
+		globals.Logger.Warningf("Could not check the archive for people who share a player ID with a local account: %s", err.Error())
+	}
+
 	ensureEventCourseMetaDataFileExists()
 }
 

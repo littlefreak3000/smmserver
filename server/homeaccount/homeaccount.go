@@ -33,6 +33,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/PretendoNetwork/super-mario-maker/database"
 )
 
 type Config struct {
@@ -327,6 +329,7 @@ func (s *Service) PIDFor(nnid string) (uint32, error) {
 		_, err := s.cfg.DB.Exec(`INSERT INTO datastore.accounts (nnid, pid, created) VALUES ($1, $2, $3)`, nnid, pid, s.cfg.Now().UTC())
 		if err == nil {
 			s.cfg.Logf("account: registered %q as PID %d", nnid, pid)
+			s.separate(nnid, pid)
 			s.cfg.Logf("account: that player ID is made up from the name. A Wii U whose account has another one rejects it (error 102-2932): the real one is learned from Pretendo while SMM_PROXY_PRETENDO is not 0 and the console's own programs have logged in, otherwise run \"smm-server account adopt\" (docs/setup-wiiu.md)")
 			return pid, nil
 		}
@@ -343,6 +346,20 @@ func (s *Service) PIDFor(nnid string) (uint32, error) {
 	}
 
 	return 0, fmt.Errorf("could not allocate a PID for %q", nnid)
+}
+
+// separate moves an archived person who has the player ID pid, and is not nnid, out of the account's way: Pretendo and
+// derivePID both hand out IDs from the range Nintendo used, so a local player can share a PID with some 2021 creator
+// (database.SeparateArchivedIdentity).
+func (s *Service) separate(nnid string, pid uint32) {
+	to, err := database.SeparateArchivedIdentity(s.cfg.DB, int64(pid), nnid)
+
+	switch {
+	case err != nil:
+		s.cfg.Logf("account: could not check the archive for another person with player ID %d: %v", pid, err)
+	case to != 0:
+		s.cfg.Logf("account: the archive has someone else with player ID %d (the ID of %q); their levels, profile and records now use %d", pid, nnid, to)
+	}
 }
 
 // LearnPID records the player ID that an account really has (as the real Pretendo reports it in the profile reply), so the
@@ -376,6 +393,8 @@ func (s *Service) LearnPID(nnid string, pid uint32) (changed bool, previous uint
 	} else {
 		s.cfg.Logf("account: learned the real player ID of %q from Pretendo: %d (it was %d, made up from the name)", nnid, pid, previous)
 	}
+
+	s.separate(nnid, pid)
 
 	return true, previous, nil
 }

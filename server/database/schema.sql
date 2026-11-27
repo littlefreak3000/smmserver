@@ -102,7 +102,8 @@ CREATE TABLE IF NOT EXISTS course_records (
 );
 
 -- Home account service (server/homeaccount): NNID -> PID registry. A PID is derived from the NNID on first
--- sight and then stays fixed; edit a row to make an NNID "own" an imported creator's PID.
+-- sight and then stays fixed. An account that has an archived creator's PID owns that creator's levels only if its NNID is the
+-- creator's (an adopted original account); anyone else's archived levels are moved aside (pid_remap).
 CREATE TABLE IF NOT EXISTS accounts (
 	nnid TEXT PRIMARY KEY COLLATE NOCASE,
 	pid INTEGER NOT NULL UNIQUE,
@@ -153,6 +154,16 @@ CREATE TABLE IF NOT EXISTS play_history (
 	PRIMARY KEY (nnid, data_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS play_history_recent ON play_history (nnid, played_at DESC);
+
+-- Archived people moved out of a local player's way (database/pidremap.go). Pretendo picks player IDs at random from the
+-- range Nintendo used, and the home account service makes them up in it, so a local player can have the PID of some 2021
+-- creator or record holder. That person's courses, profile and records then live under local_pid (2,100,000,000 and up,
+-- which no real or made-up PID uses) and every later import of them goes there too.
+CREATE TABLE IF NOT EXISTS pid_remap (
+	archived_pid INTEGER PRIMARY KEY,
+	local_pid INTEGER NOT NULL UNIQUE,
+	moved TIMESTAMP
+);
 
 -- IDs of levels players upload start at 2^32 (4294967296): the second group of their course ID is not 0000, which no archived
 -- level has (archive IDs are below 2^32), so an uploaded level can never get the ID of an archived one. AUTOINCREMENT hands

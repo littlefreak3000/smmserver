@@ -60,6 +60,11 @@ The console keeps a **player ID** (PID) for its network account, and it **reject
 
 If the log shows `account: that player ID is made up from the name`, that account has no real ID yet. If the console has already logged in once and the server picked its own ID for that name, either way replaces it.
 
+Pretendo picks player IDs at random from the same range Nintendo used in 2011-2021, so a player can rarely get the same ID as
+someone in the archive (a creator or a record holder). The server keeps that person's levels, Mii and records apart under a
+number of their own, and the log says `the archive has someone else with player ID ...`. Nothing needs doing. A player who
+adopts their **original** Nintendo Network account file has their old ID and the same name, and keeps their 2021 levels.
+
 This server cannot create or link accounts (a console's account screens need many more services than it has), so the account has to exist already.
 
 ## 3. Point the console at the server

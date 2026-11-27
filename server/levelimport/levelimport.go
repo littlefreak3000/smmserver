@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/PretendoNetwork/super-mario-maker/ash0"
+	"github.com/PretendoNetwork/super-mario-maker/database"
 	"github.com/PretendoNetwork/super-mario-maker/difficulty"
 	"github.com/PretendoNetwork/super-mario-maker/upstream"
 )
@@ -383,9 +384,35 @@ func insertPeople(x execer, lvl upstream.Level) error {
 	return nil
 }
 
+// remapPeople replaces the PIDs of a level's creator, record holder and first clear by the ones to store: an archived person
+// whose PID a local player also has (someone else) is kept under a number of their own (database.ArchivedPID).
+func remapPeople(x database.Querier, lvl *upstream.Level) error {
+	for _, p := range []struct {
+		pid  *int64
+		nnid string
+	}{
+		{&lvl.CreatorID, lvl.Creator},
+		{&lvl.WorldRecordPID, lvl.WorldRecordHolderNNID},
+		{&lvl.FirstClearPID, lvl.FirstClearNNID},
+	} {
+		v, err := database.ArchivedPID(x, *p.pid, p.nnid)
+		if err != nil {
+			return fmt.Errorf("level %d: %w", lvl.LevelID, err)
+		}
+
+		*p.pid = v
+	}
+
+	return nil
+}
+
 // ImportRecord adds the archived record of a level that is already in the catalog and remembers that it was looked
 // up. A level without a record (nobody cleared it, or the archive has none) is remembered too, so it is not asked again.
 func ImportRecord(db *sql.DB, id int64, lvl upstream.Level) error {
+	if err := remapPeople(db, &lvl); err != nil {
+		return err
+	}
+
 	if lvl.HasRecord() {
 		if err := insertRecord(db, id, lvl); err != nil {
 			return err
@@ -538,6 +565,10 @@ func write(db *sql.DB, lvl upstream.Level, size int, meta []byte, fetched, ifAbs
 		if _, err := tx.Exec(`DELETE FROM datastore.`+t+` WHERE data_id = $1`, id); err != nil {
 			return err
 		}
+	}
+
+	if err := remapPeople(tx, &lvl); err != nil {
+		return err
 	}
 
 	created := lvl.UploadTime.UTC()

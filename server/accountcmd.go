@@ -297,5 +297,12 @@ func adoptAccount(path string) int {
 
 	fmt.Printf("the server now gives the account %q the player ID %d (PrincipalId=%x)\n", name, pid, pid)
 
+	// * someone else in the archive may have this player ID (Pretendo picks IDs from the range Nintendo used)
+	if to, err := database.SeparateArchivedIdentity(db, int64(pid), name); err != nil {
+		fmt.Fprintln(os.Stderr, "could not check the archive for another person with this player ID:", err)
+	} else if to != 0 {
+		fmt.Printf("the archive has someone else with player ID %d; their levels, profile and records now use %d\n", pid, to)
+	}
+
 	return 0
 }
