@@ -53,6 +53,10 @@ type Config struct {
 	// account requests are forwarded, and other hosts under pretendo.cc are tunnelled through, so the rest of the console still
 	// behaves as if Pretendo were connected and only games are answered by the home server. See upstream.go.
 	Pretendo bool
+	// BlockSpotPass (diagnostics) drops the console's SpotPass connections (nppl, npts, npdi, ...) even in Pretendo mode, where
+	// they are otherwise tunnelled to the real Pretendo: the console then fails them at once, as with no network. For finding
+	// out whether a game waits on a SpotPass download (a costume pack of Super Mario Maker) it already has on disk.
+	BlockSpotPass bool
 	// LearnProfile is told, in pass-through mode, the account name and the real player ID that the real Pretendo reports in the
 	// profile reply of a system title, so the home server can hand out that ID to the game. nil = not interested.
 	LearnProfile func(userID string, pid uint32)
@@ -174,6 +178,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	host := r.Host
 	if !p.known(host) && p.cfg.Pretendo && pretendoHost(host) {
+		if p.blocked(host) {
+			p.cfg.Logf("proxy: refused CONNECT %s (SpotPass is blocked by SMM_PROXY_BLOCK_SPOTPASS)", host)
+			p.refuse(w, "not served here", http.StatusForbidden)
+
+			return
+		}
+
 		p.tunnel(w, r)
 
 		return
@@ -331,6 +342,23 @@ func spotpass(host string) bool {
 	return false
 }
 
+// blocked says whether a host is a SpotPass service that BlockSpotPass keeps the console from reaching: the ones spotpass
+// names plus the file CDN npdi (npdi.cdn.pretendo.cc), which Pretendo's task lists point at.
+func (p *Proxy) blocked(hostport string) bool {
+	if !p.cfg.BlockSpotPass {
+		return false
+	}
+
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+
+	label, _, _ := strings.Cut(strings.ToLower(host), ".")
+
+	return spotpass(host) || label == "npdi"
+}
+
 // logRequest records a request the home server does not answer: the line, and every header except credentials, so a
 // missing service can be worked out from what the console sends.
 func (p *Proxy) logRequest(r *http.Request, hostport string) {
@@ -408,6 +436,13 @@ func (p *Proxy) route(w http.ResponseWriter, r *http.Request, hostport string) {
 		http.Error(w, "not found", http.StatusNotFound)
 	default:
 		if p.cfg.Pretendo && pretendoHost(hostport) && r.URL.IsAbs() {
+			if p.blocked(hostport) {
+				p.cfg.Logf("proxy: refused %s %s (SpotPass is blocked by SMM_PROXY_BLOCK_SPOTPASS)", r.Method, hostport)
+				p.refuse(w, "not served by the home server", http.StatusNotFound)
+
+				return
+			}
+
 			p.forwardPlain(w, r, hostport)
 
 			return

@@ -358,7 +358,7 @@ type fakePretendo struct {
 	mu      sync.Mutex
 }
 
-func newFakePretendo(t *testing.T, pretendo bool) (*fakePretendo, *http.Client) {
+func newFakePretendo(t *testing.T, pretendo bool, change ...func(*consoleproxy.Config)) (*fakePretendo, *http.Client) {
 	t.Helper()
 
 	f := &fakePretendo{needPID: true}
@@ -416,7 +416,7 @@ func newFakePretendo(t *testing.T, pretendo bool) (*fakePretendo, *http.Client) 
 		io.WriteString(w, "account:"+r.Host+r.URL.Path)
 	})
 
-	p, err := consoleproxy.New(consoleproxy.Config{
+	cfg := consoleproxy.Config{
 		Account:     account,
 		Pretendo:    pretendo,
 		UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
@@ -445,7 +445,12 @@ func newFakePretendo(t *testing.T, pretendo bool) (*fakePretendo, *http.Client) 
 
 			return d.DialContext(ctx, network, target)
 		},
-	})
+	}
+	for _, c := range change {
+		c(&cfg)
+	}
+
+	p, err := consoleproxy.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,6 +569,63 @@ func TestPretendoModeTunnelsOtherPretendoHostsAndOnlyThose(t *testing.T) {
 			t.Fatalf("the proxy contacted %s", h)
 		}
 	}
+}
+
+func TestBlockSpotPassDropsSpotPassButStillTunnelsTheRest(t *testing.T) {
+	f, _ := newFakePretendo(t, true, func(c *consoleproxy.Config) { c.BlockSpotPass = true })
+
+	status := func(host string) string {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(f.proxy.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+
+		return line
+	}
+
+	for _, host := range []string{"npts.app.pretendo.cc:443", "npdi.cdn.pretendo.cc:443", "nppl.app.pretendo.cc:443"} {
+		if got := status(host); got != "" {
+			t.Errorf("CONNECT %s answered %q; it must be dropped", host, got)
+		}
+	}
+
+	// * a plain HTTP request for the file CDN is dropped too
+	resp, err := (&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(mustParse(t, f.proxy.URL))}}).Get("http://npdi.cdn.pretendo.cc/p01/data/1/x")
+	if err == nil {
+		resp.Body.Close()
+		t.Errorf("plain npdi request answered %d; it must be dropped", resp.StatusCode)
+	}
+
+	// * other Pretendo hosts still go through
+	if got := status("friends.pretendo.cc:443"); !strings.Contains(got, "200") {
+		t.Errorf("CONNECT friends answered %q", got)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, h := range f.hosts {
+		if strings.HasPrefix(h, "np") {
+			t.Errorf("the proxy contacted %s", h)
+		}
+	}
+}
+
+func mustParse(t *testing.T, s string) *url.URL {
+	t.Helper()
+
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return u
 }
 
 func TestPretendoModeLearnsTheRealPlayerIDFromTheProfileReply(t *testing.T) {
