@@ -1,114 +1,87 @@
-# Playing on Cemu with the home server
+# Setting up Cemu
 
-This guide gets Super Mario Maker (Wii U) running in Cemu against the home server on your own PC, with the old level archive: Course World, 100 Mario Challenge, creator names and Miis, clear screens.
-
-It was written from a working setup: Cemu 2.6 on Windows, game version v240 (USA). Other regions should work but are untested.
+This guide connects Super Mario Maker in Cemu to a home server, with Course World, the 100 Mario Challenge, and creator
+names and Miis.
 
 ## What you need
 
-- A PC that runs the server (Windows, Linux or macOS) and Cemu. They can be the same PC.
-- **Your own Wii U** with homebrew (Aroma or Tiramisu), the game, and the game's update. Cemu needs files that only your console has. This guide does not distribute any of them, and they must come from your own console.
-- **Cemu 2.6** from <https://cemu.info>. Newer development builds crashed with this game, so use the release.
-- The server download from this project (the zip for your system).
+- **A PC** for the server and Cemu. They can be the same PC.
+- **Your own Wii U** with homebrew (Aroma or Tiramisu), Super Mario Maker and its v240 update. Cemu needs online files
+  that only your console has.
+- **Cemu 2.6** from <https://cemu.info>. Development builds crash with this game.
+- **The server**, from the [latest release](https://github.com/littlefreak3000/smmserver/releases/latest).
 
 ## 1. Start the server
 
-1. Unzip the server and run it (on Windows: double-click `smm-server.exe`; the first time Windows asks about the firewall, allow **Private networks**).
-2. Leave the window open. It prints a box with this PC's address and starts filling the level pool in the background: lists work after a few minutes, and the full pool (1,000 levels per band, about 190 MB) takes about 2 to 3 hours. It resumes if you stop the server. Set `SMM_POOL_TARGET` lower for a smaller, quicker first start.
-3. Everything it needs is created in a folder called `data` next to the program. `data/network_services.xml` is what Cemu needs in step 5.
+1. Unzip the server and run it. On Windows, double-click `smm-server.exe` and allow it through the firewall.
+2. Leave the window open. It shows this PC's address and creates a `data` folder next to the program.
 
-If you are not sure the right network address was picked, the box shows it; change it with `SMM_PUBLIC_HOST` in `data/settings.env` (an IPv4 address; Cemu allows at most 15 characters).
+The first start fills the level pool in the background: lists work after a few minutes. If the address in the window is
+wrong, set `SMM_PUBLIC_HOST` in `data/settings.env` and restart.
 
-## 2. Install the game in Cemu
+## 2. Install the game
 
-Install the base game and the v240 update the way Cemu normally does (File > Install game title, update or DLC, or add the folder where the game lives under Options > General settings > Game paths).
+Install the base game and the v240 update in Cemu: **File > Install game title, update or DLC**.
 
-## 3. Dump the online files from your Wii U
+## 3. Copy your Wii U's online files
 
-1. On the Wii U, run **Dumpling** (<https://github.com/emiyl/dumpling>). Choose the option that dumps the files to use Cemu online and pick your user. Put the SD card or USB drive in your PC afterwards.
-2. The dump contains a folder called **Online Files** with `otp.bin`, `seeprom.bin` and a folder per user with an `mlc01` folder inside (certificates, Mii resources and your account).
-3. Copy `otp.bin` and `seeprom.bin` next to Cemu's `settings.xml` (in Cemu use File > Open Cemu folder if you are unsure where that is).
-4. Copy the contents of the user's `mlc01` folder into Cemu's `mlc01` folder (Options > General settings > Paths shows which one), merging with what is there.
+1. On the Wii U, run [Dumpling](https://github.com/emiyl/dumpling), choose the option that dumps the files for using Cemu
+   online, and pick your user.
+2. From the dump's **Online Files** folder:
+   - Copy `otp.bin` and `seeprom.bin` next to Cemu's `settings.xml` (**File > Open Cemu folder** shows where that is).
+   - Copy the contents of your user's `mlc01` folder into Cemu's `mlc01` folder, merging with what is there.
 
-Without these files Cemu will not go online at all, and Miis will not draw.
+Without these files Cemu can't go online and Miis don't draw.
 
 ## 4. Install the Mii face fix
 
-Cemu 2.6 has a bug that makes Miis appear without faces in this game. The fix is a small graphic pack that ships with this project:
+Cemu 2.6 draws this game's Miis without faces. The server comes with a fix:
 
-1. Copy the folder `docs/cemu/SMM_MiiFaceFix` (it is inside the server zip too) into Cemu's `graphicPacks` folder, so you end up with `graphicPacks/SMM_MiiFaceFix/rules.txt`.
-2. In Cemu open Options > Graphic packs and check that "Mii face fix" is listed and on. When you start the game, Cemu's log should say `Applying patch group 'SMM_MiiFaceFix'`.
+1. Copy `docs/cemu/SMM_MiiFaceFix` into Cemu's `graphicPacks` folder, so you have `graphicPacks/SMM_MiiFaceFix/rules.txt`.
+2. In **Options > Graphic packs**, check that "Mii face fix" is on.
 
 ## 5. Connect Cemu to the server
 
-**Close Cemu first.** Cemu rewrites its settings when it closes and would undo your changes.
+**Close Cemu first.** Cemu rewrites its settings when it closes and would undo these changes.
 
-1. Copy `data/network_services.xml` (from the server folder) next to Cemu's `settings.xml`.
-2. Make an account that matches the server (see below).
-3. Start Cemu, open Options > General settings > Account, pick the account, and set **Network Service** to **Custom** (not Nintendo, not Pretendo).
-
-### The account must match the server
-
-The game logs in with the player ID stored in the account file, and the server decides which ID belongs to which account name. If they differ, the login fails. Use the helper that comes with the server (run it in a terminal next to the program; close Cemu first):
-
-- **Use the account from your Wii U dump** (it must have a network account name, for example an old Nintendo Network ID):
-
-  ```
-  smm-server account "<Cemu folder>/mlc01/usr/save/system/act/<id>/account.dat"
-  ```
-
-  This sets the player ID in that file. The original is kept as `account.dat.bak`.
-
-- **Make a new account** (useful if your user has no network account name):
-
-  ```
-  smm-server account new MyName "<Cemu folder>/mlc01"
-  ```
-
-  It creates a new Cemu account called MyName, with the right player ID. The name is 1 to 16 letters, digits, `-` or `_`. Cemu must have been started once with that `mlc01` folder so its own account exists.
-
-`smm-server account MyName` only prints the player ID for a name.
-
-On Windows the program is called `smm-server.exe`. Set `SMM_DATA_DIR` if your server's data folder is not called `data`.
+1. Copy `data/network_services.xml` next to Cemu's `settings.xml`.
+2. Match the account to the server, in a terminal next to the server program. Choose one:
+   - **Use your dumped account** (it needs a network account name):
+     ```
+     smm-server account "<Cemu folder>/mlc01/usr/save/system/act/<id>/account.dat"
+     ```
+     This sets the account's player ID to the one the server assigns. The original is kept as `account.dat.bak`.
+   - **Create a new account**:
+     ```
+     smm-server account new MyName "<Cemu folder>/mlc01"
+     ```
+     The name is 1 to 16 letters, digits, `-` or `_`. Start Cemu once with that `mlc01` folder before doing this.
+3. Start Cemu, open **Options > General settings > Account**, pick the account, and set **Network Service** to **Custom**.
 
 ## 6. Play
 
-Start the game in Cemu. The title bar should show the online network name. Open **Course World** or **100 Mario Challenge**. Levels are downloaded from the server when you open them.
+Start Super Mario Maker and open **Course World** or the **100 Mario Challenge**. Levels download from the server when
+you open them.
 
-What to expect:
+- The first lists are short while the pool fills. A level the archive never saved isn't available.
+- Flags are a guess: the archive doesn't record where makers live, so the server uses each Mii's region.
+- Levels you upload stay on your server.
 
-- The first lists are short; the server fetches levels while you play, and the pool grows over time. A level that the public archive never captured is not available.
-- Creator Miis and names show for every level.
-- **Flags are a regional guess.** The archive does not say where a creator lives. The server guesses from the language/region saved with each creator's Mii: Japanese gets Japan, English gets the USA, and so on. An Australian or Irish creator will show another country.
-- There is no public online play and nothing you upload goes anywhere but your own server.
+## Troubleshooting
 
-## Same levels on several computers (optional)
-
-For a contest, or friends who want the same levels on different PCs, build a **cache** with a seed (close the server first, and use an empty data folder):
-
-```
-smm-server cache build --seed "spring contest" --levels 400
-```
-
-Everyone who builds that seed gets the same levels, and the server then gives every player the same lists. Compare the fingerprint it prints. One person can also build it once and share it with `smm-server cache export my-cache.zip`; the others run `smm-server cache import my-cache.zip`. See [cache.md](cache.md).
-
-## When something goes wrong
-
-| What you see | What it means and what to do |
+| Problem | Fix |
 |---|---|
-| Cemu log: `Account response with error code 106` | The account is set to Nintendo or Pretendo. Set its Network Service to Custom. If you changed it with Cemu open, close Cemu first and set it again. |
-| Server window or `log/error.log` says `Account X expected, got Y` | The account's player ID does not match. Run `smm-server account <path to account.dat>`. |
-| The game cannot connect | Allow TCP 8080 and 9000 and UDP 60000 and 60001 in the firewall. Check the address in the server box and `SMM_PUBLIC_HOST`. |
-| Miis have no faces | The face fix is missing or not on (step 4). |
-| Grey placeholder Mii and no name next to every level | The data folder comes from an older version of the server. Update the server; it repairs old data when it starts. |
-| Every flag is Japan | Normal for creators whose Mii data has no region (about sixty of the oldest ones), and a guess for the rest (see above). |
-| The game crashes right after it starts | Use Cemu 2.6, not a development build. |
-| A level will not download | The archive may never have captured that level. Pick another one. With `SMM_FETCH=0` only levels already in the data folder work. |
-| You want to see what the game is asking | Run the server with `SMM_TRACE=1` and look at the log in the `log` folder. |
+| Cemu log shows `Account response with error code 106` | The account's Network Service isn't **Custom**. Close Cemu and set it again. |
+| `Account X expected, got Y` in the server log | The account's player ID doesn't match. Run `smm-server account <path to account.dat>` with Cemu closed. |
+| The game can't connect | Allow TCP 8080 and 9000 and UDP 60000 and 60001 in the firewall, and check the address in the server window. |
+| Miis have no faces | The face fix is missing or off (step 4). |
+| Grey placeholder Miis with no names | The data folder is from an older server version. Update the server; it repairs the data on start. |
+| The game crashes at start | Use Cemu 2.6, not a development build. |
+| A level won't download | The archive never saved it. With `SMM_FETCH=0`, only levels already downloaded work. |
+| You need more detail | Set `SMM_TRACE=1`, restart, and read the newest file in the `log` folder. |
 
-## Things to know
+## Good to know
 
-- **No passwords.** The server never checks them, so anyone who can reach your PC on the network can log in. Keep it on your home network and do not forward its ports on your router.
-- **Backups.** Copy the `data` folder only while the server is stopped. Keep `data/secrets.json` with it: without that file everyone has to log in again.
-- **Licence.** The server is AGPL-3.0. If you pass it on, you must also offer the source.
-- Levels come from volunteer-run public services (api.bobac-analytics.com and web.archive.org) at a low request rate. `SMM_FETCH=0` turns that off.
+- **No passwords.** Anyone on your network can log in to the server. Don't forward its ports on your router.
+- **Backups.** Copy the `data` folder while the server is stopped, including `secrets.json`.
+- **Same levels with friends.** See [cache.md](cache.md).

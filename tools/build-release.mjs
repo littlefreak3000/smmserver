@@ -60,7 +60,7 @@ ${t.goos === 'windows' ? `   - Windows may say "Windows protected your PC" becau
    - Run "${t.exe} account <path to the account.dat>" (or "${t.exe} account new <name> <path to Cemu's mlc01>") so the account's
      player ID matches this server. Close Cemu first.
    - In Cemu: Options > General settings > Account > Network Service: Custom.
-   A modded Wii U (Inkay) is described in docs${t.goos === 'windows' ? '\\' : '/'}setup-wiiu.md; it works on a tested console. The server answers only the game and sends the console's own programs on to the real Pretendo (needs a Pretendo account on the console; set SMM_PROXY_PRETENDO=0 to turn that off).
+   For a modded Wii U (Aroma + Inkay), follow docs${t.goos === 'windows' ? '\\' : '/'}setup-wiiu.md instead.
 
 4. STOP IT
    Press Ctrl+C in the window. This saves the level list. Copy or move the "data" folder only while the server is stopped.
@@ -80,8 +80,7 @@ PLEASE KNOW
      do not forward its ports on your router.
    - Levels are downloaded from volunteer-run public services (api.bobac-analytics.com and web.archive.org) at a low rate,
      from this computer's address. SMM_FETCH=0 turns that off.
-   - Status: works in Cemu 2.6 (Course World, 100 Mario Challenge, creator Miis and names, clear screens). On a real
-     Wii U (Aroma + Inkay) the game starts, logs in and plays levels. Flags are a regional guess: the archive does not say where creators live.
+   - Creator flags are a regional guess: the archive does not say where creators live.
    - Licence: AGPL-3.0 (see LICENSE). If you pass this program on, you must also offer the source code.
 `;
 
@@ -94,7 +93,10 @@ export function build(name) {
   fs.mkdirSync(dir, { recursive: true });
 
   const started = Date.now();
-  const r = spawnSync(goBin, ['build', '-trimpath', '-ldflags', '-s -w', '-o', path.join(dir, t.exe), '.'], {
+  // * the version the program reports (web page, hub): the git tag, or tag-commits-hash between releases
+  const described = spawnSync('git', ['describe', '--tags', '--always', '--dirty'], { cwd: root, encoding: 'utf8' });
+  const version = described.status === 0 ? described.stdout.trim().replace(/^v/, '') : 'unknown';
+  const r = spawnSync(goBin, ['build', '-trimpath', '-ldflags', `-s -w -X main.version=${version}`, '-o', path.join(dir, t.exe), '.'], {
     cwd: serverDir,
     env: { ...process.env, CGO_ENABLED: '0', GOOS: t.goos, GOARCH: t.goarch, GOTOOLCHAIN: 'local' },
     encoding: 'utf8',
