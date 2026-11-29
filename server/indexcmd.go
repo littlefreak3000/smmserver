@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/PretendoNetwork/super-mario-maker/difficulty"
+	"github.com/PretendoNetwork/super-mario-maker/hubsync"
 	"github.com/PretendoNetwork/super-mario-maker/index"
 	"github.com/PretendoNetwork/super-mario-maker/upstream"
 	"github.com/klauspost/compress/zstd"
@@ -22,11 +24,21 @@ import (
 const indexUsage = `Usage:
   smm-server index build --from <levels.jsonl[.gz|.zst]> --out <index.sqlite>
   smm-server index info <index.sqlite>
+  smm-server index release --index <index.sqlite> --out <folder> --version <version> [--base-url <url>] [--anchor <url>]...
 
 "build" turns a metadata dump (one JSON level record per line, shaped like the metadata API's answer: url, levelid,
 name, creatorid, clears, total_attempts, stars, uploadTime) into a compact index of every level. Put the result at
 data/index.sqlite (or point SMM_INDEX at it) and the server draws random levels from the whole archive.
+
+"release" (for the hub's maintainer) splits an index into metadata chunks that hub servers sync from each other, and
+writes an unsigned release.json. Copy the folder to the static host named by --base-url and to the anchors, then sign
+and publish release.json with smmhub's tools/admin.ts.
 `
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 // runIndexCommand implements "smm-server index ...". It returns the process exit code.
 func runIndexCommand(args []string) int {
@@ -63,6 +75,41 @@ func runIndexCommand(args []string) int {
 			fmt.Fprintln(os.Stderr, "index build failed:", err)
 			return 1
 		}
+
+		return 0
+	case "release":
+		fs := flag.NewFlagSet("index release", flag.ContinueOnError)
+		in := fs.String("index", "", "index to publish")
+		out := fs.String("out", "", "folder to write the release to")
+		ver := fs.String("version", "", "release version, e.g. 2026-11-28.1")
+		base := fs.String("base-url", "", "public URL the folder will be copied to (a static copy, e.g. an R2 bucket)")
+		per := fs.Int("chunk", hubsync.DefaultPerChunk, "levels per chunk")
+
+		var anchors multiFlag
+
+		fs.Var(&anchors, "anchor", "peer protocol URL of a server that keeps every chunk (https://host/p2p/v1); repeatable")
+
+		if err := fs.Parse(args[1:]); err != nil || *in == "" || *out == "" || *ver == "" {
+			fmt.Print(indexUsage)
+			return 2
+		}
+
+		x, err := index.Open(*in)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer x.Close()
+
+		r, err := hubsync.WriteRelease(x, *out, *ver, *per, *base, anchors, time.Now())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "index release failed:", err)
+			return 1
+		}
+
+		fmt.Printf("release %s: %d levels in %s/%s/chunks\n", r.Version, r.Levels, *out, r.Version)
+		fmt.Printf("next: copy %s to the static host and the anchors, then: node tools/admin.ts publish <key> <hub URL> release %s\n",
+			*out, filepath.Join(*out, "release.json"))
 
 		return 0
 	case "info":

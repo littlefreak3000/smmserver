@@ -11,6 +11,7 @@ import (
 	"github.com/PretendoNetwork/super-mario-maker/database"
 	"github.com/PretendoNetwork/super-mario-maker/difficulty"
 	"github.com/PretendoNetwork/super-mario-maker/globals"
+	"github.com/PretendoNetwork/super-mario-maker/hubclient"
 	"github.com/PretendoNetwork/super-mario-maker/pool"
 	"github.com/PretendoNetwork/super-mario-maker/webui"
 )
@@ -44,7 +45,12 @@ func startWebUI() {
 		Template:        settingsTemplate,
 		ValidateSetting: validateSetting,
 		Info: func() map[string]any {
-			return map[string]any{"address": publicHost}
+			info := map[string]any{"address": publicHost, "version": version}
+			if h := hubStatus(); h != nil {
+				info["hub"] = h
+			}
+
+			return info
 		},
 	})
 
@@ -82,13 +88,18 @@ func validateSetting(key, value string) error {
 			return err
 		}
 
-		_, err = pool.ChallengeRanges(bands)
+		_, err = pool.ButtonRanges(bands)
 
 		return err
 	case "SMM_DIFFICULTY_CEILING":
 		if n, err := strconv.Atoi(value); err != nil || n < 1 || n > 100 {
 			return fmt.Errorf("must be a whole number from 1 to 100")
 		}
+	case "SMM_DIFFICULTY_FLOOR":
+		// * only the number: the bands may change in the same save, so the fit with them is checked at start
+		_, err := pool.ParseFloor(value)
+
+		return err
 	case "SMM_DIFFICULTY_PRIOR":
 		_, err := difficulty.Parse(value)
 		return err
@@ -98,13 +109,31 @@ func validateSetting(key, value string) error {
 				return fmt.Errorf("must be a number or off")
 			}
 		}
-	case "SMM_PROXY_PORT", "SMM_ACCOUNT_PORT", "SMM_S3_PORT", "SMM_WEB_PORT", "PN_SMM_AUTHENTICATION_SERVER_PORT", "PN_SMM_SECURE_SERVER_PORT":
+	case "SMM_SHARE_URL":
+		if value != "" && (!hubclient.IsPublicShareURL(value) || !strings.HasPrefix(value, "https://") || !strings.HasSuffix(value, "/p2p/v1")) {
+			return fmt.Errorf("must be a public https URL ending in /p2p/v1")
+		}
+	case "SMM_SHARE_MODE":
+		if value != "" && value != "tunnel" && value != "forward" {
+			return fmt.Errorf("must be tunnel or forward")
+		}
+	case "SMM_PROXY_PORT", "SMM_ACCOUNT_PORT", "SMM_S3_PORT", "SMM_WEB_PORT", "SMM_SHARE_PORT","PN_SMM_AUTHENTICATION_SERVER_PORT", "PN_SMM_SECURE_SERVER_PORT":
 		if n, err := strconv.Atoi(value); err != nil || n < 0 || n > 65535 {
 			return fmt.Errorf("must be a port number (0 to 65535)")
 		}
 	case "SMM_SERVER_ID":
 		_, err := database.ParseServerID(value)
 		return err
+	case "SMM_HUB_URL":
+		if value != "" && !strings.HasPrefix(value, "https://") && !strings.HasPrefix(value, "http://127.0.0.1") && !strings.HasPrefix(value, "http://localhost") {
+			return fmt.Errorf("must be an https URL")
+		}
+	case "SMM_HUB_ADMIN_KEY":
+		if value != "" {
+			if _, err := hubclient.ParsePublicKey(value); err != nil {
+				return err
+			}
+		}
 	case "SMM_WEB_HOST":
 		if strings.ContainsAny(value, " /") {
 			return fmt.Errorf("must be an address such as 0.0.0.0")

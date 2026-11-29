@@ -27,7 +27,7 @@ var kinds = map[string]string{
 	"SMM_POOL_TARGET": "int", "SMM_POOL_GROW_BY": "int", "SMM_POOL_MAX": "int", "SMM_CACHE_MAX_MB": "int",
 	"SMM_DIFFICULTY_CEILING": "int", "SMM_ACCOUNT_PORT": "int", "SMM_S3_PORT": "int", "SMM_PROXY_PORT": "int",
 	"PN_SMM_AUTHENTICATION_SERVER_PORT": "int", "PN_SMM_SECURE_SERVER_PORT": "int", "SMM_WEB_PORT": "int",
-	"SMM_LIST_WAIT": "int", "SMM_POOL_GROW_EVERY": "duration",
+	"SMM_LIST_WAIT": "int", "SMM_POOL_GROW_EVERY": "duration", "SMM_HUB_SYNC": "toggle", "SMM_SHARE_PORT": "int",
 }
 
 // exampleOnly are settings whose line in the template shows an example value, not the default.
@@ -36,6 +36,7 @@ var exampleOnly = map[string]bool{"SMM_PUBLIC_HOST": true, "SMM_SERVER_ID": true
 var groups = []struct{ Name, Prefix string }{
 	{"Levels and difficulty", "SMM_FETCH SMM_POOL SMM_DIFFICULTY SMM_NARROW SMM_HISTORY SMM_CACHE SMM_INDEX SMM_LIST"},
 	{"Network", "SMM_PUBLIC SMM_ACCOUNT SMM_S3 SMM_PROXY PN_SMM SMM_WEB SMM_SERVER"},
+	{"Hub (network of home servers)", "SMM_HUB SMM_SHARE"},
 }
 
 func groupOf(key string) string {

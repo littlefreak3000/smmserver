@@ -114,6 +114,38 @@ func (p Prior) InRange(rate, attempts float64, lo, hi int) float64 {
 	return math.Max(0, math.Min(1, betaI(a, b, x2)-betaI(a, b, x1)))
 }
 
+// InFraction is InRange for an exact score range [min, max) given as fractions (0.005 = 0.5 %), the form a pool band with
+// decimal edges takes: the confidence that the level's true clear rate lies in it. A max of 1 or more includes 1. With no prior
+// the answer is 1 or 0 by the score alone.
+func (p Prior) InFraction(rate, attempts, min, max float64) float64 {
+	if attempts <= 0 {
+		return 0
+	}
+
+	if min <= 0 && max >= 1 {
+		return 1
+	}
+
+	if p.Strength <= 0 {
+		if s := p.Score(rate, attempts); s >= min && (s < max || max >= 1) {
+			return 1
+		}
+
+		return 0
+	}
+
+	clears := rate * attempts
+	a := clears + p.Mean*p.Strength
+	b := (attempts - clears) + (1-p.Mean)*p.Strength
+
+	x1, x2 := math.Max(min, 0), math.Min(max, 1)
+	if x1 >= x2 {
+		return 0
+	}
+
+	return math.Max(0, math.Min(1, betaI(a, b, x2)-betaI(a, b, x1)))
+}
+
 // betaI is the regularised incomplete beta function I_x(a, b): the probability that a Beta(a, b) variable is at most x.
 func betaI(a, b, x float64) float64 {
 	if x <= 0 {

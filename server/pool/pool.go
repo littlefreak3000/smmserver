@@ -50,25 +50,28 @@ var DefaultBands = []Band{
 }
 
 // ParseBands reads the top of each band, in percent clear rate, for example "10,30,60,85" for the bands 0-10%, 10-30%, 30-60%
-// and 60-85%. The numbers rise and lie between 1 and 100; the last one is the top of the highest band, so a last number below
-// 100 also keeps levels that are easier than that out of the pool (the same as SMM_DIFFICULTY_CEILING). A list of three
-// numbers or fewer that does not end in 100 gets the top band up to 100 added ("5,20,50" is 0-5%, 5-20%, 20-50%, 50-100%).
-// At most 9 bands. The pool keeps the same number of levels in every band.
+// and 60-85%. The numbers rise and lie above 0 and up to 100, with at most two decimals ("0.5,2,5" splits the hardest levels
+// finely); the last one is the top of the highest band, so a last number below 100 also keeps levels that are easier than that
+// out of the pool (the same as SMM_DIFFICULTY_CEILING). A list of three numbers or fewer that does not end in 100 gets the top
+// band up to 100 added ("5,20,50" is 0-5%, 5-20%, 20-50%, 50-100%). At most 9 bands. The pool keeps the same number of levels
+// in every band.
 func ParseBands(s string) ([]Band, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, errors.New("no band edges given")
 	}
 
-	var tops []int
+	var tops []float64
 
 	for _, part := range strings.Split(s, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || n < 1 || n > 100 {
-			return nil, fmt.Errorf("%q is not a whole number from 1 to 100", strings.TrimSpace(part))
+		part = strings.TrimSpace(part)
+
+		n, err := parseEdge(part)
+		if err != nil {
+			return nil, err
 		}
 
 		if len(tops) > 0 && n <= tops[len(tops)-1] {
-			return nil, fmt.Errorf("the numbers must rise, but %d follows %d", n, tops[len(tops)-1])
+			return nil, fmt.Errorf("the numbers must rise, but %s follows %s", Percent(n), Percent(tops[len(tops)-1]))
 		}
 
 		tops = append(tops, n)
@@ -83,29 +86,54 @@ func ParseBands(s string) ([]Band, error) {
 	}
 
 	bands := make([]Band, 0, len(tops))
-	lo := 0
+	lo := 0.0
 
 	for i, t := range tops {
-		max := float64(t) / 100
+		max := t / 100
 		if i == len(tops)-1 {
 			// * the top band includes its last number: Max is a little above it so a score of exactly that belongs to it
 			max += 0.0000001
 		}
 
-		bands = append(bands, Band{fmt.Sprintf("%d-%d%%", lo, t), float64(lo) / 100, max})
+		bands = append(bands, Band{fmt.Sprintf("%s-%s%%", Percent(lo), Percent(t)), lo / 100, max})
 		lo = t
 	}
 
 	return bands, nil
 }
 
-// ChallengeRanges turns the bands into what the four difficulty buttons of the game ask for, as clear-rate ranges in percent
-// (both ends inclusive), in the order Super Expert, Expert, Normal, Easy. The lowest bands are Super Expert and the highest
-// are Easy. With exactly 4 bands each button is one band; with more, the bands are shared out as evenly as possible (the cut
-// between two buttons is floor(k * bands / 4) for the k-th, so with 6 bands Expert and Easy get two bands each). There must be
-// at least 4 bands, so that every button has a band of its own.
-func ChallengeRanges(bands []Band) ([4][2]int64, error) {
-	var out [4][2]int64
+// parseEdge reads one band edge: a number above 0 and up to 100 with at most two decimals.
+func parseEdge(s string) (float64, error) {
+	bad := fmt.Errorf("%q is not a number above 0 and up to 100 (at most two decimals)", s)
+
+	// * plain digits with an optional point: no signs, exponents, hex, NaN or Inf
+	digits, decimals, _ := strings.Cut(s, ".")
+	if len(decimals) > 2 || digits == "" && decimals == "" || strings.Trim(digits+decimals, "0123456789") != "" {
+		return 0, bad
+	}
+
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || n <= 0 || n > 100 {
+		return 0, bad
+	}
+
+	// * whole hundredths, so "0.1" is exactly the 0.1 the label shows
+	return math.Round(n*100) / 100, nil
+}
+
+// Percent formats a clear rate in percent the way band edges are written: "5", "0.5", "12.25".
+func Percent(v float64) string {
+	return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64)
+}
+
+// ButtonRanges turns the bands into what the four difficulty buttons of the game ask for, in the order Super Expert, Expert,
+// Normal, Easy: each is the clear-rate (difficulty score) range [Min, Max) as a fraction, the Min of its lowest band and the
+// Max of its highest, so a button asks for exactly the levels the pool stocks for it. The lowest bands are Super Expert and
+// the highest are Easy. With exactly 4 bands each button is one band; with more, the bands are shared out as evenly as
+// possible (the cut between two buttons is floor(k * bands / 4) for the k-th, so with 6 bands Expert and Easy get two bands
+// each). There must be at least 4 bands, so that every button has a band of its own.
+func ButtonRanges(bands []Band) ([4]Band, error) {
+	var out [4]Band
 
 	n := len(bands)
 	if n < 4 {
@@ -113,19 +141,8 @@ func ChallengeRanges(bands []Band) ([4][2]int64, error) {
 	}
 
 	for k := 0; k < 4; k++ {
-		first, last := k*n/4, (k+1)*n/4-1
-
-		lo := int64(math.Round(bands[first].Min * 100))
-		edge := bands[last].Max * 100
-		hi := int64(math.Round(edge))
-
-		// * a band ends where the next one starts, so the edge belongs to the upper band; only the top band includes its edge
-		// * (its Max is a little above a whole number)
-		if edge-float64(hi) < 0.000001 {
-			hi--
-		}
-
-		out[k] = [2]int64{lo, hi}
+		first, last := bands[k*n/4], bands[(k+1)*n/4-1]
+		out[k] = Band{fmt.Sprintf("%s-%s%%", Percent(first.Min*100), Percent(last.Max*100)), first.Min, last.Max}
 	}
 
 	return out, nil
@@ -142,11 +159,46 @@ func WithCeiling(bands []Band, pct int) ([]Band, error) {
 
 	last := len(out) - 1
 	if float64(pct)/100 <= out[last].Min {
-		return nil, fmt.Errorf("a ceiling of %d%% is not above the start of the top band (%.0f%%)", pct, out[last].Min*100)
+		return nil, fmt.Errorf("a ceiling of %d%% is not above the start of the top band (%s%%)", pct, Percent(out[last].Min*100))
 	}
 
 	// * a little above pct so a score of exactly pct is still inside
-	out[last] = Band{fmt.Sprintf("%.0f-%d%%", out[last].Min*100, pct), out[last].Min, float64(pct)/100 + 0.0000001}
+	out[last] = Band{fmt.Sprintf("%s-%d%%", Percent(out[last].Min*100), pct), out[last].Min, float64(pct)/100 + 0.0000001}
+
+	return out, nil
+}
+
+// ParseFloor reads SMM_DIFFICULTY_FLOOR: the lowest clear rate, in percent, a level may have to be stocked and offered in
+// difficulty lists. A number from 0 (no floor) to below 100, with at most two decimals ("0.4").
+func ParseFloor(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if s == "0" {
+		return 0, nil
+	}
+
+	n, err := parseEdge(s)
+	if err != nil || n >= 100 {
+		return 0, fmt.Errorf("%q is not a number from 0 to below 100 (at most two decimals)", s)
+	}
+
+	return n, nil
+}
+
+// WithFloor returns the bands with the bottom one starting at pct percent: levels whose difficulty score is below it belong
+// to no band, so the pool never downloads them. 0 (or less) leaves the bands as they are. The floor is inclusive and has to lie
+// below the top of the bottom band.
+func WithFloor(bands []Band, pct float64) ([]Band, error) {
+	out := append([]Band(nil), bands...)
+	if pct <= 0 || len(out) == 0 {
+		return out, nil
+	}
+
+	if pct/100 >= out[0].Max {
+		return nil, fmt.Errorf("a floor of %s%% is not below the top of the bottom band (%s%%)", Percent(pct), Percent(out[0].Max*100))
+	}
+
+	_, top, _ := strings.Cut(out[0].Name, "-")
+	out[0] = Band{Percent(pct) + "-" + top, pct / 100, out[0].Max}
 
 	return out, nil
 }

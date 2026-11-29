@@ -18,7 +18,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/PretendoNetwork/super-mario-maker/difficulty"
@@ -42,10 +44,26 @@ type Query struct {
 	Kind     Kind
 	App      uint32 // Random: the custom ranking the range refers to
 	Min, Max int64  // Random: the score range, inclusive (for the difficulty ranking: clear rate in percent)
+	Fine     *Fine  // Random, difficulty ranking: an exact range within Min..Max (a pool band with decimal edges); nil = Min..Max
 	Offset   int
 	Length   int
 	NNID     string // who is asking ("" if unknown); picks a per-player seed
 }
+
+// Fine is an exact difficulty-score range [Min, Max) as fractions (0.005 = 0.5 %); a Max of 1 or more includes 1. A query
+// with one keeps Min..Max (whole percent) as the buckets that cover it, and only levels inside the exact range are offered.
+type Fine struct{ Min, Max float64 }
+
+// FineQuery makes the whole-percent part of a query for the exact range [min, max): the buckets (scores rounded to whole
+// percent) that hold its levels.
+func FineQuery(min, max float64) (lo, hi int64, fine *Fine) {
+	lo = int64(math.Round(math.Max(min, 0) * 100))
+	hi = int64(math.Round(math.Min(max, 1) * 100))
+
+	return lo, hi, &Fine{min, max}
+}
+
+func (f *Fine) holds(score float64) bool { return score >= f.Min && (score < f.Max || f.Max >= 1) }
 
 // Seeds says which seed is active for a player ("" = none). challenge.Store implements it.
 type Seeds interface {
@@ -58,6 +76,7 @@ type Selector struct {
 	Seeds         Seeds        // nil: never seeded
 	DifficultyApp uint32       // the ranking that carries the clear rate in percent (index mode answers only this one)
 	Ceiling       int          // percent: difficulty lists never offer a level above it (0, or 100 and up, means no ceiling)
+	Floor         float64      // fraction (0.004 = 0.4 %): difficulty lists never offer a level whose score is below it (0 = none)
 
 	Stub     func(upstream.Level) error // lists a level in the catalog before its file is downloaded
 	Prefetch func(ids ...int64)         // queues background downloads, in order
@@ -186,6 +205,30 @@ func (s *Selector) IDs(q Query) (ids []int64, handled bool, err error) {
 	if s.ceilingOn() && q.Kind == Random && q.App == s.DifficultyApp {
 		q.Max = min(q.Max, int64(s.Ceiling))
 		q.Min = min(q.Min, q.Max)
+
+		if f := q.Fine; f != nil {
+			top := float64(s.Ceiling)/100 + 0.0000001 // the ceiling is inclusive
+			if f.Min >= top {
+				q.Fine = nil // wholly above it: the easiest levels that are allowed, as for a whole-percent range
+			} else if f.Max > top {
+				q.Fine = &Fine{f.Min, top}
+			}
+		}
+	}
+
+	// * a floor above 0 cuts every difficulty request off at that clear rate from below: a range wholly below it gets the
+	// * hardest levels that are allowed
+	if s.floorOn() && q.Kind == Random && q.App == s.DifficultyApp {
+		q.Min = max(q.Min, s.floorBucket())
+		q.Max = max(q.Max, q.Min)
+
+		if f := q.Fine; f != nil {
+			if f.Max <= s.Floor {
+				q.Fine = nil
+			} else if f.Min < s.Floor {
+				q.Fine = &Fine{s.Floor, f.Max}
+			}
+		}
 	}
 
 	seed := s.Seed(q.NNID)
@@ -197,7 +240,7 @@ func (s *Selector) IDs(q Query) (ids []int64, handled bool, err error) {
 			return s.indexRandom(q, seed)
 		case seed != "":
 			return s.catalogSeeded(q, seed, false)
-		case q.App == s.DifficultyApp && (q.Min > 0 || q.Max < 100):
+		case q.App == s.DifficultyApp && (q.Min > 0 || q.Max < 100 || s.floorOn()):
 			// * no index, no seed: the plain random query ignores the difficulty range completely (the first game
 			// * test handed out hard levels for "Easy"), so pick at random from the levels in the range ourselves,
 			// * levels that were not played recently first
@@ -230,15 +273,21 @@ func (s *Selector) topUp(q Query, have []weighted, history map[int64]int64, norm
 		taken[l.id] = true
 	}
 
-	top := int64(100)
+	bottom, top := int64(0), int64(100)
 	if s.ceilingOn() && q.App == s.DifficultyApp {
 		top = int64(s.Ceiling)
 	}
 
+	floored := s.floorOn() && q.App == s.DifficultyApp
+	if floored {
+		bottom = s.floorBucket()
+	}
+
 	rows, err := s.DB.Query(`
-		SELECT o.data_id, r.value FROM datastore.objects o
-		JOIN datastore.object_custom_rankings r ON r.data_id = o.data_id AND r.application_id = $1 AND r.value BETWEEN 0 AND $2
-		WHERE o.upload_completed = TRUE AND o.deleted = FALSE AND o.under_review = FALSE AND o.data_type > 2 AND o.data_type < 50`, q.App, top)
+		SELECT o.data_id, r.value, ls.clear_rate, ls.attempts FROM datastore.objects o
+		JOIN datastore.object_custom_rankings r ON r.data_id = o.data_id AND r.application_id = $1 AND r.value BETWEEN $2 AND $3
+		LEFT JOIN datastore.level_sources ls ON ls.data_id = o.data_id AND ls.attempts > 0
+		WHERE o.upload_completed = TRUE AND o.deleted = FALSE AND o.under_review = FALSE AND o.data_type > 2 AND o.data_type < 50`, q.App, bottom, top)
 	if err != nil {
 		return nil
 	}
@@ -252,8 +301,13 @@ func (s *Selector) topUp(q Query, have []weighted, history map[int64]int64, norm
 	var found []candidate
 
 	for rows.Next() {
-		var id, value int64
-		if rows.Scan(&id, &value) != nil || taken[id] || s.skip(id) {
+		var (
+			id, value int64
+			rate      sql.NullFloat64
+			attempts  sql.NullInt64
+		)
+
+		if rows.Scan(&id, &value, &rate, &attempts) != nil || taken[id] || s.skip(id) || (floored && s.belowFloor(value, rate, attempts)) {
 			continue
 		}
 
@@ -297,6 +351,11 @@ func (s *Selector) topUp(q Query, have []weighted, history map[int64]int64, norm
 // context is what identifies "the same list": the kind of list and its range, never the offset or length, so a longer
 // request starts with exactly the levels of a shorter one.
 func (q Query) context(lo, hi int64) string {
+	if q.Fine != nil {
+		// * an exact range is a different list from the whole-percent one around it
+		return fmt.Sprintf("random|%d|f%s|%s", q.App, strconv.FormatFloat(q.Fine.Min, 'g', -1, 64), strconv.FormatFloat(q.Fine.Max, 'g', -1, 64))
+	}
+
 	return fmt.Sprintf("random|%d|%d|%d", q.App, lo, hi)
 }
 
@@ -309,7 +368,18 @@ func (s *Selector) indexRandom(q Query, seed string) ([]int64, bool, error) {
 		src = index.NewSeeded(seed, q.context(lo, hi))
 	}
 
-	levels, err := s.Index.Sample(src, int(lo), int(hi), n, s.skip)
+	var (
+		levels []index.Level
+		err    error
+	)
+
+	r := index.Range{Lo: int(lo), Hi: int(hi), Floor: s.Floor}
+	if f := q.Fine; f != nil {
+		r.Lo, r.Hi = int(math.Round(math.Max(f.Min, 0)*100)), int(math.Round(math.Min(f.Max, 1)*100))
+		r.Fine = &[2]float64{f.Min, f.Max}
+	}
+
+	levels, err = s.Index.SampleRange(src, r, n, s.skip)
 	if err != nil {
 		return nil, false, err
 	}
@@ -354,6 +424,24 @@ func (s *Selector) indexList(q Query) ([]int64, bool, error) {
 }
 
 func (s *Selector) ceilingOn() bool { return s.Ceiling > 0 && s.Ceiling < 100 }
+
+func (s *Selector) floorOn() bool { return s.Floor > 0 }
+
+// floorBucket is the lowest whole-percent value a level at or above the floor can have (values are scores rounded).
+func (s *Selector) floorBucket() int64 { return int64(math.Round(s.Floor * 100)) }
+
+// belowFloor says whether a catalog level is below the floor: by its score when its counts are known, else by its value.
+func (s *Selector) belowFloor(value int64, rate sql.NullFloat64, attempts sql.NullInt64) bool {
+	if !s.floorOn() {
+		return false
+	}
+
+	if rate.Valid && attempts.Valid {
+		return difficulty.Current.Score(rate.Float64, float64(attempts.Int64)) < s.Floor
+	}
+
+	return value < s.floorBucket()
+}
 
 func (s *Selector) skip(id int64) bool { return s.Dead != nil && s.Dead(id) }
 
@@ -403,7 +491,7 @@ func randomSeed() string {
 // true clear rate lies in the range, decided by a second number from the same hash so the list stays a pure function of the
 // seed and the catalog. Levels that are not from the archive (no counts) are in or out by their ranking value.
 func (s *Selector) catalogSeeded(q Query, seed string, fresh bool) ([]int64, bool, error) {
-	soft := difficulty.Current.Strength > 0 && q.App == s.DifficultyApp && !(q.Min <= 0 && q.Max >= 100)
+	soft := difficulty.Current.Strength > 0 && q.App == s.DifficultyApp && (q.Fine != nil || !(q.Min <= 0 && q.Max >= 100))
 	qLo, qHi := q.Min, q.Max
 
 	if soft {
@@ -411,9 +499,14 @@ func (s *Selector) catalogSeeded(q Query, seed string, fresh bool) ([]int64, boo
 		qLo, qHi = int64(lo), int64(hi)
 	}
 
-	// * the neighbouring-range window must not reach above the ceiling either
+	// * the neighbouring-range window must not reach above the ceiling or below the floor either
 	if s.ceilingOn() && q.App == s.DifficultyApp {
 		qHi = min(qHi, int64(s.Ceiling))
+	}
+
+	floored := s.floorOn() && q.App == s.DifficultyApp
+	if floored {
+		qLo = max(qLo, s.floorBucket())
 	}
 
 	rows, err := s.DB.Query(`
@@ -449,7 +542,7 @@ func (s *Selector) catalogSeeded(q Query, seed string, fresh bool) ([]int64, boo
 			return nil, false, err
 		}
 
-		if s.skip(id) {
+		if s.skip(id) || (floored && s.belowFloor(value, rate, attempts)) {
 			continue
 		}
 
@@ -457,6 +550,8 @@ func (s *Selector) catalogSeeded(q Query, seed string, fresh bool) ([]int64, boo
 			var confidence float64
 
 			switch {
+			case rate.Valid && attempts.Valid && q.Fine != nil:
+				confidence = difficulty.Current.InFraction(rate.Float64, float64(attempts.Int64), q.Fine.Min, q.Fine.Max)
 			case rate.Valid && attempts.Valid:
 				confidence = difficulty.Current.InRange(rate.Float64, float64(attempts.Int64), int(q.Min), int(q.Max))
 			case value >= q.Min && value <= q.Max:
@@ -467,6 +562,8 @@ func (s *Selector) catalogSeeded(q Query, seed string, fresh bool) ([]int64, boo
 			if float64(binary.BigEndian.Uint64(a[:8]))/(1<<64) >= confidence {
 				continue
 			}
+		} else if q.Fine != nil && rate.Valid && attempts.Valid && !q.Fine.holds(difficulty.Current.Score(rate.Float64, float64(attempts.Int64))) {
+			continue // no prior: the exact edges, inside the whole-percent values that cover them
 		}
 
 		h := sha256.Sum256([]byte(fmt.Sprintf("smm-pick-v%d\x00%s\x00%s\x00%d", index.AlgorithmVersion, norm, ctx, id)))

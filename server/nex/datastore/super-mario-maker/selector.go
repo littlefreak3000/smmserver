@@ -1,6 +1,7 @@
 package nex_datastore_super_mario_maker
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/PretendoNetwork/nex-go/v2"
@@ -82,10 +83,27 @@ func selectedList(q selection.Query, scoreApp uint32, firstOrder int) (types.Lis
 	return list, true
 }
 
-// ChallengeRanges is what the four difficulty buttons ask for, as clear-rate ranges in percent, in the order Super Expert,
-// Expert, Normal, Easy. The home server sets it from the pool's bands (SMM_POOL_BANDS), so the buttons and the pool's stock
-// agree. nil leaves the game's own ranges (with NarrowNormal).
-var ChallengeRanges *[4][2]int64
+// ChallengeRanges is what the four difficulty buttons ask for, in the order Super Expert, Expert, Normal, Easy: each the
+// difficulty-score range [min, max) as fractions (0.05 = 5 %), Easy's max a little above its top so the top is included. The
+// home server sets it from the pool's bands (SMM_POOL_BANDS), so the buttons and the pool's stock agree. nil leaves the game's
+// own ranges (with NarrowNormal).
+var ChallengeRanges *[4][2]float64
+
+// buttonRange turns button k's range into a query range. Whole-percent edges give the inclusive whole-percent range of
+// before (5-20 % is 5-19, Easy's top is included); a decimal edge gives the buckets that cover it plus the exact range.
+func buttonRange(k int, r [2]float64) (int64, int64, *selection.Fine) {
+	lo, hi := math.Round(r[0]*100), math.Round(r[1]*100)
+
+	if math.Abs(r[0]*100-lo) < 1e-6 && math.Abs(r[1]*100-hi) < 1e-4 {
+		if k < 3 {
+			hi-- // the edge belongs to the button above
+		}
+
+		return int64(lo), int64(min(hi, 100)), nil
+	}
+
+	return selection.FineQuery(r[0], r[1])
+}
 
 // button says which difficulty button a request is, by the failure-rate range the game sends: 0 Super Expert (96-100),
 // 1 Expert (75-95), 2 Normal (0-74 in the 100 Mario Challenge, 35-74 in Course World), 3 Easy (0-34). -1 is any other range.
@@ -111,8 +129,8 @@ var NarrowNormal = true
 
 // recommendedRange reads the difficulty filter of RecommendedCourseSearchObject as a clear-rate range in percent.
 // The client sends ["1", min, max, "0", "0"] with min and max as a FAILURE rate (Easy 0-34 ... Super Expert 96-100),
-// or empty strings for "All".
-func recommendedRange(extra types.List[types.String]) (int64, int64) {
+// or empty strings for "All". fine is set when a button's band has a decimal edge.
+func recommendedRange(extra types.List[types.String]) (lo, hi int64, fine *selection.Fine) {
 	if len(extra) >= 3 && string(extra[0]) == "1" {
 		minFail, errMin := strconv.ParseInt(string(extra[1]), 10, 64)
 		maxFail, errMax := strconv.ParseInt(string(extra[2]), 10, 64)
@@ -120,7 +138,7 @@ func recommendedRange(extra types.List[types.String]) (int64, int64) {
 		if errMin == nil && errMax == nil {
 			if r := ChallengeRanges; r != nil {
 				if b := button(minFail, maxFail); b >= 0 {
-					return r[b][0], r[b][1]
+					return buttonRange(b, r[b])
 				}
 			}
 
@@ -128,9 +146,11 @@ func recommendedRange(extra types.List[types.String]) (int64, int64) {
 				minFail = 35 // Normal starts where Easy (0-34) ends
 			}
 
-			return selection.FailureToClear(minFail, maxFail)
+			lo, hi = selection.FailureToClear(minFail, maxFail)
+
+			return lo, hi, nil
 		}
 	}
 
-	return 0, 100
+	return 0, 100, nil
 }

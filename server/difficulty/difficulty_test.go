@@ -195,6 +195,38 @@ func TestInRangeIsConfidence(t *testing.T) {
 	}
 }
 
+func TestInFractionIsConfidenceForExactEdges(t *testing.T) {
+	p := Default
+
+	for _, c := range []struct{ clears, attempts float64 }{{3, 3}, {1, 25}, {20, 400}, {0, 9}, {150, 300}} {
+		rate := c.clears / c.attempts
+
+		// * decimal bands that partition 0..1 add up to 1
+		sum := 0.0
+		for _, r := range [][2]float64{{0, 0.005}, {0.005, 0.025}, {0.025, 0.1}, {0.1, 1.0000001}} {
+			sum += p.InFraction(rate, c.attempts, r[0], r[1])
+		}
+
+		if math.Abs(sum-1) > 1e-6 {
+			t.Errorf("%v/%v: the decimal bands add up to %v, want 1", c.clears, c.attempts, sum)
+		}
+
+		// * a whole-percent range is the same as its exact edges (InRange counts 20-49 as 19.5-49.5)
+		if a, b := p.InRange(rate, c.attempts, 20, 49), p.InFraction(rate, c.attempts, 0.195, 0.495); math.Abs(a-b) > 1e-9 {
+			t.Errorf("%v/%v: InRange %v, InFraction %v", c.clears, c.attempts, a, b)
+		}
+	}
+
+	// * without a prior the score decides; the top is included only at 1
+	if (Prior{}).InFraction(0.004, 25, 0, 0.005) != 1 || (Prior{}).InFraction(0.005, 1000, 0, 0.005) != 0 || (Prior{}).InFraction(1, 5, 0.5, 1.0000001) != 1 {
+		t.Error("with no prior a level is in or out by its score")
+	}
+
+	if p.InFraction(0.5, 0, 0, 1) != 0 || p.InFraction(0.5, 10, 0, 1) != 1 || p.InFraction(0.5, 10, 0.3, 0.3) != 0 {
+		t.Error("the end cases are wrong")
+	}
+}
+
 func TestWindowCoversTheSoftEdges(t *testing.T) {
 	if lo, hi := Window(0, 5); lo != 0 || hi != 5+Margin {
 		t.Errorf("Window(0, 5) = %d, %d", lo, hi)

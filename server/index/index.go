@@ -13,7 +13,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/PretendoNetwork/super-mario-maker/difficulty"
@@ -45,7 +47,9 @@ func (l Level) Upstream() upstream.Level {
 	}
 }
 
+// Index is safe for concurrent use. Swap replaces its contents with another index file while it is in use.
 type Index struct {
+	mu          sync.RWMutex
 	db          *sql.DB
 	counts      [101]int64
 	total       int64
@@ -143,19 +147,85 @@ func Open(path string) (*Index, error) {
 	return x, nil
 }
 
-func (x *Index) Close() error { return x.db.Close() }
+func (x *Index) Close() error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+
+	return x.db.Close()
+}
+
+// Swap makes x use the index file at path from now on (calls in progress finish on the old one first) and closes the old
+// file. The new file is opened and checked before anything changes: on an error x is unchanged.
+func (x *Index) Swap(path string) error {
+	n, err := Open(path)
+	if err != nil {
+		return err
+	}
+
+	x.mu.Lock()
+	old := x.db
+	x.db, x.counts, x.total, x.fingerprint, x.prior, x.pv, x.prefixes, x.keypairs = n.db, n.counts, n.total, n.fingerprint, n.prior, n.pv, n.prefixes, n.keypairs
+	x.mu.Unlock()
+
+	return old.Close()
+}
 
 // Prior is the difficulty prior the index's buckets were made with, as a setting ("off", or "MEAN,STRENGTH").
-func (x *Index) Prior() string { return x.prior }
+func (x *Index) Prior() string {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
+	return x.prior
+}
 
 // Total is the number of levels in the index.
-func (x *Index) Total() int64 { return x.total }
+func (x *Index) Total() int64 {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
+	return x.total
+}
 
 // Counts returns how many levels each clear-rate percent (0..100) holds.
-func (x *Index) Counts() [101]int64 { return x.counts }
+func (x *Index) Counts() [101]int64 {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
+	return x.counts
+}
 
 // Fingerprint identifies the set of levels: the same fingerprint plus the same seed means the same levels.
-func (x *Index) Fingerprint() string { return x.fingerprint }
+func (x *Index) Fingerprint() string {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
+	return x.fingerprint
+}
+
+// Each calls fn for every level in data ID order, stopping at the first error fn returns.
+func (x *Index) Each(fn func(Level) error) error {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
+	rows, err := x.db.Query(`SELECT ` + levelColumns + ` FROM levels ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		l, err := x.scan(rows)
+		if err != nil {
+			return err
+		}
+
+		if err := fn(l); err != nil {
+			return err
+		}
+	}
+
+	return rows.Err()
+}
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -183,6 +253,9 @@ func (x *Index) scan(s scanner) (Level, error) {
 
 // ByID returns the level with that ID, or (nil, nil) if the index does not have it.
 func (x *Index) ByID(id int64) (*Level, error) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
 	l, err := x.scan(x.db.QueryRow(`SELECT `+levelColumns+` FROM levels WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -199,6 +272,9 @@ func (x *Index) list(order string, offset, n int) ([]Level, error) {
 	if n <= 0 {
 		return nil, nil
 	}
+
+	x.mu.RLock()
+	defer x.mu.RUnlock()
 
 	rows, err := x.db.Query(`SELECT `+levelColumns+` FROM levels ORDER BY `+order+` LIMIT ? OFFSET ?`, n, max(offset, 0))
 	if err != nil {
@@ -238,18 +314,58 @@ func (x *Index) TopStars(offset, n int) ([]Level, error) { return x.list("stars 
 // It uses one algorithm for every n, so with the same Source a longer request starts with exactly the levels of a shorter
 // one: asking for 32 and then for 100 gives the same first 32. If the range holds fewer than n levels it returns all of them.
 func (x *Index) Sample(src Source, lo, hi, n int, skip func(id int64) bool) ([]Level, error) {
+	return x.sample(src, lo, hi, nil, 0, n, skip)
+}
+
+// Range is a request for SampleRange: Lo..Hi in whole percent as for Sample, optionally narrowed to an exact range (Fine,
+// see SampleFine) and cut off below a floor.
+type Range struct {
+	Lo, Hi int
+	Fine   *[2]float64 // nil: Lo..Hi
+	Floor  float64     // fraction: no level whose score is below it is offered, however confident (0 = none)
+}
+
+// SampleRange is Sample or SampleFine with a floor: a level whose difficulty score is below r.Floor is never offered, and
+// the draw does not look at buckets wholly below it. With no floor it gives exactly what Sample or SampleFine gives.
+func (x *Index) SampleRange(src Source, r Range, n int, skip func(id int64) bool) ([]Level, error) {
+	return x.sample(src, r.Lo, r.Hi, r.Fine, r.Floor, n, skip)
+}
+
+// SampleFine is Sample for an exact score range [from, to) given as fractions (0.005 = 0.5 %; a to of 1 or more includes 1),
+// the form a pool band with decimal edges takes. Candidates come from the whole-percent buckets that cover the range; with a
+// prior each is accepted with the probability that its true clear rate lies in [from, to) (difficulty.Prior.InFraction),
+// without one only levels whose score lies in it are kept.
+func (x *Index) SampleFine(src Source, from, to float64, n int, skip func(id int64) bool) ([]Level, error) {
+	lo := int(math.Round(math.Max(from, 0) * 100))
+	hi := int(math.Round(math.Min(to, 1) * 100))
+
+	return x.sample(src, lo, hi, &[2]float64{from, to}, 0, n, skip)
+}
+
+func (x *Index) sample(src Source, lo, hi int, fine *[2]float64, floor float64, n int, skip func(id int64) bool) ([]Level, error) {
 	lo, hi = max(lo, 0), min(hi, 100)
 	if lo > hi || n <= 0 {
 		return nil, nil
 	}
 
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+
 	// * the weighted draw looks beyond the range, at levels whose rate is only probably (or possibly) inside it
-	soft := x.pv.Strength > 0 && !(lo <= 0 && hi >= 100)
+	soft := x.pv.Strength > 0 && (fine != nil || !(lo <= 0 && hi >= 100))
 	cLo, cHi, budget := lo, hi, n*40+200
 
 	if soft {
 		cLo, cHi = difficulty.Window(lo, hi)
 		budget = n*80 + 400
+	}
+
+	// * buckets wholly below the floor hold no level that may be offered (a bucket is the score rounded to whole percent)
+	if floor > 0 {
+		cLo = max(cLo, int(math.Round(floor*100)))
+		if cLo > cHi {
+			return nil, nil
+		}
 	}
 
 	var total int64
@@ -284,7 +400,26 @@ func (x *Index) Sample(src Source, lo, hi, n int, skip func(id int64) bool) ([]L
 			return nil, fmt.Errorf("index: bucket %d position %d: %w", bucket, k, err)
 		}
 
-		if soft && float64(coin) >= x.pv.InRange(float64(l.Clears)/float64(l.Attempts), float64(l.Attempts), lo, hi)*coinScale {
+		rate, plays := float64(l.Clears)/float64(l.Attempts), float64(l.Attempts)
+
+		switch {
+		case soft && fine != nil:
+			if float64(coin) >= x.pv.InFraction(rate, plays, fine[0], fine[1])*coinScale {
+				continue
+			}
+		case soft:
+			if float64(coin) >= x.pv.InRange(rate, plays, lo, hi)*coinScale {
+				continue
+			}
+		case fine != nil:
+			// * no prior: the exact edges, inside the whole-percent buckets that cover them
+			if s := x.pv.Score(rate, plays); s < fine[0] || (s >= fine[1] && fine[1] < 1) {
+				continue
+			}
+		}
+
+		// * the floor is hard: a level below it is never offered, however likely its true rate is above
+		if floor > 0 && x.pv.Score(rate, plays) < floor {
 			continue
 		}
 

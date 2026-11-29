@@ -618,7 +618,14 @@ func TestParseBands(t *testing.T) {
 		t.Fatalf("10,30,60,100 gives four bands to 100: %v %v", full, err)
 	}
 
-	for _, bad := range []string{"", "  ", "x", "5,5", "20,5", "0,10", "101", "5,,20", "-3", "1,2,3,4,5,6,7,8,9,10"} {
+	// * decimal edges, up to two places
+	if fine, err := pool.ParseBands("0.5,2.25,10"); err != nil || len(fine) != 4 || fine[0].Max != 0.005 || fine[1].Min != 0.005 ||
+		fine[1].Max != 0.0225 || fine[0].Name != "0-0.5%" || fine[1].Name != "0.5-2.25%" || fine[3].Name != "10-100%" {
+		t.Fatalf("0.5,2.25,10: %+v %v", fine, err)
+	}
+
+	for _, bad := range []string{"", "  ", "x", "5,5", "20,5", "0,10", "101", "5,,20", "-3", "1,2,3,4,5,6,7,8,9,10",
+		"0.125,5,20", "0.00,5", "1e1,20,50", "NaN", "Inf", "100.01", "5,5.00", ".", "0x10"} {
 		if b, err := pool.ParseBands(bad); err == nil {
 			t.Fatalf("%q was accepted: %v", bad, b)
 		}
@@ -679,6 +686,68 @@ func TestWithCeilingCutsTheTopBandOff(t *testing.T) {
 		if _, err := pool.WithCeiling(pool.DefaultBands, pct); err == nil {
 			t.Fatalf("a ceiling of %d is not above the top band's start but was accepted", pct)
 		}
+	}
+}
+
+func TestWithFloorStartsTheBottomBandHigher(t *testing.T) {
+	cut, err := pool.WithFloor(mustBands(t, "2,5,20"), 0.4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cut[0].Min != 0.004 || cut[0].Max != 0.02 || cut[0].Name != "0.4-2%" || cut[1] != mustBands(t, "2,5,20")[1] {
+		t.Fatalf("bottom band = %+v", cut[0])
+	}
+
+	if same, err := pool.WithFloor(pool.DefaultBands, 0); err != nil || same[0] != pool.DefaultBands[0] {
+		t.Fatalf("a floor of 0 changed the bands: %v %v", same, err)
+	}
+
+	for _, pct := range []float64{5, 7.5, 100} {
+		if _, err := pool.WithFloor(pool.DefaultBands, pct); err == nil {
+			t.Fatalf("a floor of %v is not below the bottom band's top but was accepted", pct)
+		}
+	}
+
+	for raw, want := range map[string]float64{"0": 0, "0.4": 0.4, " 1.25 ": 1.25, "99.99": 99.99} {
+		if got, err := pool.ParseFloor(raw); err != nil || got != want {
+			t.Errorf("ParseFloor(%q) = %v, %v", raw, got, err)
+		}
+	}
+
+	for _, bad := range []string{"", "-1", "100", "0.125", "x", "NaN"} {
+		if _, err := pool.ParseFloor(bad); err == nil {
+			t.Errorf("ParseFloor(%q) was accepted", bad)
+		}
+	}
+}
+
+// * a level below the floor belongs to no band, so the pool never keeps one
+func TestAFloorStopsThePoolFromKeepingTooHardLevels(t *testing.T) {
+	f := newFake(t)
+	p, db := setup(t, f)
+
+	bands, err := pool.WithFloor(pool.DefaultBands, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.Bands = bands
+	p.TargetPerBand = 6
+
+	if _, err := p.Fill(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	var below int
+
+	score := difficulty.Current.SQL("clear_rate", "attempts")
+	if err := db.QueryRow(`SELECT COUNT(*) FROM datastore.level_sources WHERE attempts > 0 AND ` + score + ` < 0.02`).Scan(&below); err != nil {
+		t.Fatal(err)
+	}
+
+	if below != 0 {
+		t.Fatalf("%d levels below the floor were kept", below)
 	}
 }
 
@@ -793,39 +862,42 @@ func TestTheRealArchiveIsDrawnFromAboveTheEmptyPartOfItsIndex(t *testing.T) {
 	}
 }
 
-func TestChallengeRangesFollowTheBands(t *testing.T) {
-	// * the default bands: one button each
-	got, err := pool.ChallengeRanges(pool.DefaultBands)
-	if err != nil || got != [4][2]int64{{0, 4}, {5, 19}, {20, 49}, {50, 100}} {
+func TestButtonRangesFollowTheBands(t *testing.T) {
+	names := func(b [4]pool.Band) [4]string { return [4]string{b[0].Name, b[1].Name, b[2].Name, b[3].Name} }
+
+	// * the default bands: one button each, exactly the bands
+	got, err := pool.ButtonRanges(pool.DefaultBands)
+	if err != nil || got != [4]pool.Band(pool.DefaultBands) {
 		t.Fatalf("default bands: %v, %v", got, err)
 	}
 
 	// * the last number is the top of Easy
-	if got, err := pool.ChallengeRanges(mustBands(t, "10,30,60,85")); err != nil || got != [4][2]int64{{0, 9}, {10, 29}, {30, 59}, {60, 85}} {
+	if got, err := pool.ButtonRanges(mustBands(t, "10,30,60,85")); err != nil || names(got) != [4]string{"0-10%", "10-30%", "30-60%", "60-85%"} {
 		t.Fatalf("10,30,60,85: %v, %v", got, err)
 	}
 
 	// * more bands are shared out evenly, lowest bands to Super Expert, highest to Easy
-	six, _ := pool.ParseBands("10,20,30,40,50,100")
-	if got, _ := pool.ChallengeRanges(six); got != [4][2]int64{{0, 9}, {10, 29}, {30, 39}, {40, 100}} {
+	if got, _ := pool.ButtonRanges(mustBands(t, "10,20,30,40,50,100")); names(got) != [4]string{"0-10%", "10-30%", "30-40%", "40-100%"} {
 		t.Fatalf("six bands: %v", got)
 	}
 
-	// * every range starts where the one below ends
-	for _, s := range []string{"5,20,50", "10,30,60,100", "10,20,30,40,50,60,70,80,100", "1,2,3"} {
-		bands, _ := pool.ParseBands(s)
+	if got, _ := pool.ButtonRanges(mustBands(t, "0.5,2.5,7.75")); names(got) != [4]string{"0-0.5%", "0.5-2.5%", "2.5-7.75%", "7.75-100%"} {
+		t.Fatalf("decimal bands: %v", got)
+	}
 
-		r, err := pool.ChallengeRanges(bands)
+	// * every range starts where the one below ends, and they cover 0-100
+	for _, s := range []string{"5,20,50", "10,30,60,100", "10,20,30,40,50,60,70,80,100", "1,2,3", "0.25,0.5,1.75"} {
+		r, err := pool.ButtonRanges(mustBands(t, s))
 		if err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
 
-		if r[0][0] != 0 || r[3][1] != 100 {
+		if r[0].Min != 0 || r[3].Max < 1 {
 			t.Errorf("%s: does not cover 0-100: %v", s, r)
 		}
 
 		for k := 1; k < 4; k++ {
-			if r[k][0] != r[k-1][1]+1 {
+			if r[k].Min != r[k-1].Max {
 				t.Errorf("%s: gap or overlap between buttons %d and %d: %v", s, k-1, k, r)
 			}
 		}
@@ -833,8 +905,7 @@ func TestChallengeRangesFollowTheBands(t *testing.T) {
 
 	// * fewer than four bands cannot give each button its own
 	for _, s := range []string{"50", "30,60"} {
-		bands, _ := pool.ParseBands(s)
-		if _, err := pool.ChallengeRanges(bands); err == nil {
+		if _, err := pool.ButtonRanges(mustBands(t, s)); err == nil {
 			t.Errorf("%s: accepted", s)
 		}
 	}

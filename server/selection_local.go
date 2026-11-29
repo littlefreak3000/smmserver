@@ -135,12 +135,17 @@ func startIndexMode(p *pool.Pool, x *index.Index) {
 
 	go p.RunPrefetch(context.Background())
 
+	setIndexSeedInfo(x)
+
+	globals.Logger.Successf("Whole-archive index: %d levels (fingerprint %s). Lists draw from all of them; levels are downloaded when needed (SMM_POOL_TARGET is not used)", x.Total(), x.Fingerprint())
+}
+
+// setIndexSeedInfo shows the index on the seed page (its fingerprint is part of every challenge code).
+func setIndexSeedInfo(x *index.Index) {
 	seedInfoMu.Lock()
 	seedMode = fmt.Sprintf("the whole archive index (%d levels, fingerprint %s)", x.Total(), x.Fingerprint())
 	seedFinger = x.Fingerprint()
 	seedInfoMu.Unlock()
-
-	globals.Logger.Successf("Whole-archive index: %d levels (fingerprint %s). Lists draw from all of them; levels are downloaded when needed (SMM_POOL_TARGET is not used)", x.Total(), x.Fingerprint())
 }
 
 // applyCacheToSeeds makes the seed page show the cache (its fingerprint is part of the challenge code, so players can see that
@@ -207,7 +212,7 @@ func startSelection() {
 	applyCacheToSeeds(store)
 
 	sel := &selection.Selector{
-		DB: database.DB, Index: archiveIdx, Seeds: store, DifficultyApp: 300000000, Ceiling: difficultyCeiling(),
+		DB: database.DB, Index: archiveIdx, Seeds: store, DifficultyApp: 300000000, Ceiling: difficultyCeiling(), Floor: difficultyFloor() / 100,
 		Logf: func(f string, a ...any) { globals.Logger.Infof(f, a...) },
 	}
 
@@ -303,10 +308,20 @@ func startSelection() {
 	nex_datastore_super_mario_maker.Selector = sel
 
 	// * the four difficulty buttons ask for the pool's bands
-	if ranges, err := pool.ChallengeRanges(poolBands()); err == nil {
+	bands := poolBands()
+	if floored, err := pool.WithFloor(bands, difficultyFloor()); err == nil {
+		bands = floored // Super Expert starts at the floor
+	}
+
+	if buttons, err := pool.ButtonRanges(bands); err == nil {
+		var ranges [4][2]float64
+		for k, b := range buttons {
+			ranges[k] = [2]float64{b.Min, b.Max}
+		}
+
 		nex_datastore_super_mario_maker.ChallengeRanges = &ranges
-		globals.Logger.Infof("Difficulty buttons (clear rate): Super Expert %d-%d%%, Expert %d-%d%%, Normal %d-%d%%, Easy %d-%d%% (the pool's bands, SMM_POOL_BANDS)",
-			ranges[0][0], ranges[0][1], ranges[1][0], ranges[1][1], ranges[2][0], ranges[2][1], ranges[3][0], ranges[3][1])
+		globals.Logger.Infof("Difficulty buttons (clear rate): Super Expert %s, Expert %s, Normal %s, Easy %s (the pool's bands, SMM_POOL_BANDS)",
+			buttons[0].Name, buttons[1].Name, buttons[2].Name, buttons[3].Name)
 	}
 
 	nex_datastore_super_mario_maker.NNIDForPID = func(pid uint32) string {

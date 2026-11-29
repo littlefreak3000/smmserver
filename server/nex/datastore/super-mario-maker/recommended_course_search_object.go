@@ -51,12 +51,12 @@ func RecommendedCourseSearchObject(err error, packet nex.PacketInterface, callID
 	var pRankingResults types.List[datastore_super_mario_maker_types.DataStoreCustomRankingResult]
 
 	if Selector != nil {
-		minClear, maxClear := recommendedRange(extraData)
+		minClear, maxClear, fine := recommendedRange(extraData)
 
 		var chosen bool
 
 		pRankingResults, chosen = selectedList(selection.Query{
-			Kind: selection.Random, App: Selector.DifficultyApp, Min: minClear, Max: maxClear, Length: length, NNID: requester(packet),
+			Kind: selection.Random, App: Selector.DifficultyApp, Min: minClear, Max: maxClear, Fine: fine, Length: length, NNID: requester(packet),
 		}, 0, 0)
 
 		if !chosen {

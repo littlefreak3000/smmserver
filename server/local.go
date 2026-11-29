@@ -402,6 +402,8 @@ func startConsoleProxy(account http.Handler, learn func(userID string, pid uint3
 		// * SMM_PROXY_PRETENDO (on unless 0): the console's own programs keep using the real Pretendo Network through the proxy (needs a
 		// * Pretendo account on the console); only games are answered here
 		Pretendo: passThrough,
+		// * SMM_PROXY_BLOCK_SPOTPASS=1 (diagnostics only): drop SpotPass connections instead of tunnelling them to Pretendo
+		BlockSpotPass: getenv("SMM_PROXY_BLOCK_SPOTPASS", "") == "1",
 		// * in pass-through mode the real player ID of each account is read from Pretendo's profile reply
 		LearnProfile: learn,
 		NeedPID:      needPID,
@@ -544,13 +546,18 @@ func startFetching() {
 	// * below 100%
 	baseBands := poolBands()
 
-	if ceil := difficultyCeiling(); getenv("SMM_POOL_BANDS", "") != "" || ceil < 100 {
+	if ceil, floor := difficultyCeiling(), difficultyFloor(); getenv("SMM_POOL_BANDS", "") != "" || ceil < 100 || floor > 0 {
 		bands := baseBands
 
 		if capped, err := pool.WithCeiling(bands, ceil); err != nil {
 			globals.Logger.Warningf("SMM_DIFFICULTY_CEILING: %v; no ceiling is applied to the pool", err)
 		} else {
 			bands = capped
+		}
+
+		// * difficultyFloor already checked that the floor fits the bands
+		if floored, err := pool.WithFloor(bands, floor); err == nil {
+			bands = floored
 		}
 
 		p.Bands = bands
@@ -591,7 +598,12 @@ func startFetching() {
 	}
 
 	// * With a whole-archive index every level is a candidate and is downloaded when needed: no background stocking
-	if x := openIndex(); x != nil {
+	x := openIndex()
+	if x == nil {
+		x = hubIndex() // the network's copy of every level's metadata (SMM_HUB_SYNC)
+	}
+
+	if x != nil {
 		startIndexMode(p, x)
 		return
 	}
@@ -640,7 +652,8 @@ func bandsCeiling() int {
 		return 100
 	}
 
-	return int(math.Round(top))
+	// * a decimal top (85.5) rounds up, so the whole-percent ceiling never cuts into the top band
+	return int(math.Ceil(top - 0.0001))
 }
 
 var (
@@ -657,7 +670,7 @@ func poolBands() []pool.Band {
 		if raw := getenv("SMM_POOL_BANDS", ""); raw != "" {
 			if parsed, err := pool.ParseBands(raw); err != nil {
 				globals.Logger.Warningf("SMM_POOL_BANDS: %v; using the default 5,20,50", err)
-			} else if _, err := pool.ChallengeRanges(parsed); err != nil {
+			} else if _, err := pool.ButtonRanges(parsed); err != nil {
 				globals.Logger.Warningf("SMM_POOL_BANDS: %v; using the default 5,20,50", err)
 			} else {
 				bandsVal = parsed
@@ -666,6 +679,56 @@ func poolBands() []pool.Band {
 	})
 
 	return bandsVal
+}
+
+var (
+	floorOnce sync.Once
+	floorPct  float64
+)
+
+// difficultyFloor reads SMM_DIFFICULTY_FLOOR: the lowest clear rate, in percent, a level may have to be stocked and offered in
+// difficulty lists. 0 (the default) means no floor; a higher value, such as 0.4, filters out the levels that are too hard. It
+// has to lie below the top of the hardest band and below the ceiling; otherwise it is refused with a warning.
+func difficultyFloor() float64 {
+	floorOnce.Do(func() {
+		raw := strings.TrimSpace(getenv("SMM_DIFFICULTY_FLOOR", ""))
+		if raw == "" {
+			return
+		}
+
+		n, err := checkFloor(raw, poolBands(), difficultyCeiling())
+		if err != nil {
+			globals.Logger.Warningf("SMM_DIFFICULTY_FLOOR: %v; using 0 (no floor)", err)
+
+			return
+		}
+
+		floorPct = n
+
+		if n > 0 {
+			globals.Logger.Infof("Difficulty floor: levels with a clear rate below %s%% are not stocked and not offered in difficulty lists (SMM_DIFFICULTY_FLOOR)", pool.Percent(n))
+		}
+	})
+
+	return floorPct
+}
+
+// checkFloor reads a floor and checks it against the bands and the ceiling (percent).
+func checkFloor(raw string, bands []pool.Band, ceiling int) (float64, error) {
+	n, err := pool.ParseFloor(raw)
+	if err != nil {
+		return 0, err
+	}
+
+	if n > 0 && n >= float64(ceiling) {
+		return 0, fmt.Errorf("a floor of %s%% is not below the ceiling (%d%%)", pool.Percent(n), ceiling)
+	}
+
+	if _, err := pool.WithFloor(bands, n); err != nil {
+		return 0, err
+	}
+
+	return n, nil
 }
 
 // difficultyCeiling reads SMM_DIFFICULTY_CEILING: the highest clear rate, in percent, a level may have to be stocked and
@@ -725,12 +788,17 @@ const settingsTemplate = `# Settings for the Super Mario Maker home server. Remo
 # every band, and the four difficulty buttons of the game (Super Expert, Expert, Normal, Easy) ask for exactly these bands.
 # 10,30,60,85 means Super Expert 0-10%, Expert 10-30%, Normal 30-60%, Easy 60-85%: the last number is the top of Easy, and when it
 # is below 100 levels easier than that are kept out (like SMM_DIFFICULTY_CEILING). 5,20,50 (the default) is short for
-# 5,20,50,100. Rising whole numbers from 1 to 100; at least 4 bands (one per button), at most 9; with more than 4 the buttons
-# share them (6 bands: Expert and Easy get two each). Does not change cache builds.
+# 5,20,50,100. Rising numbers above 0 and up to 100, with up to two decimals (0.5,2,5 splits the hardest levels finely); at least
+# 4 bands (one per button), at most 9; with more than 4 the buttons share them (6 bands: Expert and Easy get two each). Does not
+# change cache builds.
 #SMM_POOL_BANDS=5,20,50
 # Highest clear rate (percent) a level may have to be kept and offered in difficulty lists. 100 = no ceiling. Set it lower, for
 # example 80, to filter out levels that are too easy: the pool stops downloading them and the difficulty lists skip any it holds.
 #SMM_DIFFICULTY_CEILING=100
+# Lowest clear rate (percent, up to two decimals) a level may have to be kept and offered in difficulty lists. 0 = no floor. Set it
+# higher, for example 0.4, to filter out levels that are too hard: Super Expert then starts at 0.4 %. It must lie below the top
+# of the hardest band.
+#SMM_DIFFICULTY_FLOOR=0
 # Levels remembered per player (a rolling window, so the file stays small): random lists offer other levels first. "off" turns it off.
 #SMM_HISTORY_LEVELS=1000
 # Wii U with Inkay: the console's own programs (Wii U Menu, friends, Miiverse) are sent on to the real Pretendo Network, which also
@@ -773,6 +841,21 @@ const settingsTemplate = `# Settings for the Super Mario Maker home server. Remo
 # 0000 is the archive's. It is chosen at random on the first start and kept in data/server_id.txt; set it here to pick your own.
 # Levels already uploaded keep the ID they have; new ones use the new range.
 #SMM_SERVER_ID=A3F2
+
+# SMM Hub: a network of home servers (github.com/littlefreak3000/smmhub). Empty = off. When set, this server joins the network's
+# directory, which gives it a server ID no other server has (it replaces SMM_SERVER_ID). Needs SMM_PROXY_PRETENDO=1.
+#SMM_HUB_URL=
+# The public key of the network's admin, who signs its releases and ban lists. Leave empty to use the built-in one.
+#SMM_HUB_ADMIN_KEY=
+# Copy the metadata of every archived level from the network, a few thousand levels at a time, so lists draw from the whole
+# archive (about 3 GB when complete, plus the index built from it). Not used when data/index.sqlite or SMM_INDEX is set. 0 = off.
+#SMM_HUB_SYNC=1
+# Share what this server holds with other servers. Set SMM_SHARE_URL to the public https address that reaches SMM_SHARE_PORT,
+# ending in /p2p/v1: a Cloudflare Tunnel (SMM_SHARE_MODE=tunnel) or a reverse proxy with a certificate on a port you forwarded
+# (SMM_SHARE_MODE=forward). Only the sharing routes are on that port, never the services the console uses. Empty = do not share.
+#SMM_SHARE_URL=
+#SMM_SHARE_PORT=8090
+#SMM_SHARE_MODE=tunnel
 `
 
 // loadSettingsFile reads <data>/settings.env (creating a commented template on the first run). Settings that are

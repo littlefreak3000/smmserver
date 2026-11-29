@@ -424,3 +424,35 @@ func TestFinishReplacesAnExistingIndexAndAbortCleansUp(t *testing.T) {
 		t.Fatal("opening a non-index must fail")
 	}
 }
+
+func TestSwapReplacesTheIndexWhileItIsInUse(t *testing.T) {
+	x, _, _ := buildIndex(t, 500, 1)
+	_, _, bigger := buildIndex(t, 2000, 2)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for i := range 200 {
+			if _, err := x.Sample(NewSeeded(fmt.Sprint(i), "t"), 0, 100, 10, nil); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+
+	if err := x.Swap(bigger); err != nil {
+		t.Fatal(err)
+	}
+
+	<-done
+
+	if x.Total() != 2000 {
+		t.Fatalf("after swap: %d levels", x.Total())
+	}
+
+	if err := x.Swap(filepath.Join(t.TempDir(), "missing.sqlite")); err == nil || x.Total() != 2000 {
+		t.Fatalf("a missing file: %v, %d levels", err, x.Total())
+	}
+}
