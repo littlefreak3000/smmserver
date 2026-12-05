@@ -39,6 +39,7 @@ You can also change them on the [web page](#web-page). Environment variables ove
 | `SMM_DIFFICULTY_FLOOR` | Lowest clear rate, in percent (up to two decimals), a level may have in difficulty lists; for example `0.4` drops the hardest levels and Super Expert starts there | 0 |
 | `SMM_DIFFICULTY_PRIOR` | How clear rates with few attempts are adjusted: `MEAN,STRENGTH`, or `off` for raw clear rates ([details](docs/difficulty.md)) | `0.2,3` |
 | `SMM_POOL_GROW_EVERY` / `_BY` / `SMM_POOL_MAX` | Slow growth of the pool while the server runs | 10m / 1 / 1000 |
+| `SMM_CASTLE_FINISHER` | The last level of a 100 Mario Challenge is a castle level of the same difficulty, as on Nintendo's server; `0` lets it be any level | 1 |
 | `SMM_HISTORY_LEVELS` | How many recently played levels per player random lists avoid (`off` for none) | 1000 |
 | `SMM_CACHE_MAX_MB` | Disk limit for downloaded levels; the oldest are removed beyond it (starred and own levels are kept) | 0 (no limit) |
 | `SMM_SERVER_ID` | Four hex digits put in the course ID of levels uploaded here (see [Course IDs](#course-ids)) | random, saved in `data/server_id.txt` |

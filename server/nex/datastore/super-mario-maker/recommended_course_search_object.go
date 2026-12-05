@@ -50,9 +50,9 @@ func RecommendedCourseSearchObject(err error, packet nex.PacketInterface, callID
 	// TODO - Use the offet? Real client never uses it, but might be nice for completeness sake?
 	var pRankingResults types.List[datastore_super_mario_maker_types.DataStoreCustomRankingResult]
 
-	if Selector != nil {
-		minClear, maxClear, fine := recommendedRange(extraData)
+	minClear, maxClear, fine := recommendedRange(extraData)
 
+	if Selector != nil {
 		var chosen bool
 
 		pRankingResults, chosen = selectedList(selection.Query{
@@ -71,6 +71,11 @@ func RecommendedCourseSearchObject(err error, packet nex.PacketInterface, callID
 		if nexError != nil {
 			return nil, nexError
 		}
+	}
+
+	// * the last level of a 100 Mario Challenge is a castle, as on Nintendo's server
+	if finalLevel(extraData) {
+		pRankingResults = castleFirst(pRankingResults, minClear, maxClear)
 	}
 
 	ids := make([]uint64, 0, len(pRankingResults))

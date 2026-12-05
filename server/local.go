@@ -43,6 +43,7 @@ import (
 //	SMM_FETCH         fetch archived levels on demand from the public archive (default 1; 0 = fully offline)
 //	SMM_POOL_TARGET   levels to keep in each of 4 clear-rate bands, fetched in the background (default 1000; 0 = none)
 //	SMM_POOL_GROW_EVERY / _GROW_BY / SMM_POOL_MAX  slow growth: every 10m add 1 level per band, up to 1000 per band (0 = stop)
+//	SMM_CASTLE_FINISHER the last level of a 100 Mario Challenge is a castle (default 1; 0 = any level)
 //	SMM_HISTORY_LEVELS  how many of each player's most recently played levels to remember so lists skip them (default 1000; off = none)
 //	SMM_FETCH_API / SMM_FETCH_WAYBACK  override the two upstream services
 //	SMM_BIND_HOST     bind the HTTP services (S3, account) to one address, e.g. 127.0.0.1 (default: all; the NEX UDP ports always bind all)
@@ -799,6 +800,9 @@ const settingsTemplate = `# Settings for the Super Mario Maker home server. Remo
 # higher, for example 0.4, to filter out levels that are too hard: Super Expert then starts at 0.4 %. It must lie below the top
 # of the hardest band.
 #SMM_DIFFICULTY_FLOOR=0
+# The last level of a 100 Mario Challenge is a castle level of the same difficulty, as on Nintendo's server (when the server
+# holds one). 0 lets it be any level.
+#SMM_CASTLE_FINISHER=1
 # Levels remembered per player (a rolling window, so the file stays small): random lists offer other levels first. "off" turns it off.
 #SMM_HISTORY_LEVELS=1000
 # Wii U with Inkay: the console's own programs (Wii U Menu, friends, Miiverse) are sent on to the real Pretendo Network, which also

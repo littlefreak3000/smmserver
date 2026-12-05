@@ -216,6 +216,13 @@ func startSelection() {
 		Logf: func(f string, a ...any) { globals.Logger.Infof(f, a...) },
 	}
 
+	// * SMM_CASTLE_FINISHER (on unless 0): the final level of a 100 Mario Challenge is a castle
+	if getenv("SMM_CASTLE_FINISHER", "1") != "0" {
+		nex_datastore_super_mario_maker.CourseTheme = courseTheme(coursesDirPath, filepath.Join(dataDirPath, "uploads"))
+	} else {
+		globals.Logger.Info("Castle finisher off: the final level of a 100 Mario Challenge can be any level (SMM_CASTLE_FINISHER=0)")
+	}
+
 	// * pool mode: levels just played go to the back of random lists, and the pool grows where the unplayed ones run low
 	if archiveIdx == nil {
 		sel.HistoryLevels = historyLevels()

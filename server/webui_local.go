@@ -103,6 +103,10 @@ func validateSetting(key, value string) error {
 	case "SMM_DIFFICULTY_PRIOR":
 		_, err := difficulty.Parse(value)
 		return err
+	case "SMM_CASTLE_FINISHER":
+		if value != "0" && value != "1" {
+			return fmt.Errorf("must be 1 or 0")
+		}
 	case "SMM_HISTORY_LEVELS":
 		if v := strings.ToLower(value); v != "off" {
 			if n, err := strconv.Atoi(v); err != nil || n < 0 {

@@ -423,6 +423,44 @@ func (s *Selector) indexList(q Query) ([]int64, bool, error) {
 	return s.register(kept), true, nil
 }
 
+// InRange returns up to n random levels of the catalog whose difficulty value is in [lo, hi] percent, within the ceiling
+// and floor. It is for a list that needs a particular kind of level the normal pick may lack (the castle that ends a
+// 100 Mario Challenge).
+func (s *Selector) InRange(lo, hi int64, n int) ([]int64, error) {
+	if s.floorOn() {
+		lo = max(lo, s.floorBucket())
+	}
+
+	if s.ceilingOn() {
+		hi = min(hi, int64(s.Ceiling))
+	}
+
+	rows, err := s.DB.Query(`
+		SELECT o.data_id FROM datastore.objects o
+		JOIN datastore.object_custom_rankings r ON r.data_id = o.data_id AND r.application_id = $1 AND r.value BETWEEN $2 AND $3
+		WHERE o.upload_completed = TRUE AND o.deleted = FALSE AND o.under_review = FALSE AND o.data_type > 2 AND o.data_type < 50
+		ORDER BY random() LIMIT $4`, s.DifficultyApp, lo, hi, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int64
+
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+
+		if !s.skip(id) {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids, rows.Err()
+}
+
 func (s *Selector) ceilingOn() bool { return s.Ceiling > 0 && s.Ceiling < 100 }
 
 func (s *Selector) floorOn() bool { return s.Floor > 0 }
