@@ -1,8 +1,8 @@
 // Package levelimport turns one archived level (metadata record + the original course file) into catalog rows.
 //
 // The course file is stored byte for byte as downloaded. meta_binary is built from it the way the SMMNEX
-// template describes it (compressed size and CRC32 of each of the four ASH0 chunks); its three unknown fields
-// keep the defaults used everywhere else in this project.
+// template describes it (compressed size and CRC32 of each of the four ASH0 chunks); its first field is the game
+// style, read from the course data, and the other two unknown fields keep the defaults used everywhere else here.
 //
 // What the archive's metadata cannot supply, and what is substituted:
 //   - number of players who played ("user plays"): the attempt count is used
@@ -57,6 +57,7 @@ var ErrLocalObject = errors.New("levelimport: an object with this ID was uploade
 // Chunks are the four compressed ASH0 chunks of a course file, in file order.
 type Chunks struct {
 	Thumbnail0, Course, Subworld, Thumbnail1 []byte
+	Style                                    uint32 // game style of the course (StyleSMB...)
 }
 
 // Split cuts a course file at its four "ASH0" markers and checks that every chunk really decodes to what it
@@ -80,6 +81,7 @@ func Split(bin []byte) (*Chunks, error) {
 
 	idx = append(idx, len(bin))
 	parts := make([][]byte, 4)
+	var style uint32
 
 	for i := range parts {
 		parts[i] = bin[idx[i]:idx[i+1]]
@@ -94,6 +96,10 @@ func Split(bin []byte) (*Chunks, error) {
 			if len(raw) != 0x15000 {
 				return nil, fmt.Errorf("levelimport: chunk %d decodes to %d bytes, want %d", i, len(raw), 0x15000)
 			}
+
+			if i == 1 {
+				style = styleOf(raw)
+			}
 		default:
 			if len(raw) < 10 || raw[8] != 0xFF || raw[9] != 0xD8 {
 				return nil, fmt.Errorf("levelimport: chunk %d is not a thumbnail", i)
@@ -101,7 +107,7 @@ func Split(bin []byte) (*Chunks, error) {
 		}
 	}
 
-	return &Chunks{parts[0], parts[1], parts[2], parts[3]}, nil
+	return &Chunks{parts[0], parts[1], parts[2], parts[3], style}, nil
 }
 
 // MetaBinary builds the 44-byte meta_binary (see tools/meta.mjs for the layout and its caveats).
@@ -109,7 +115,7 @@ func MetaBinary(c *Chunks) []byte {
 	b := make([]byte, 0, 44)
 	put := func(v uint32) { b = binary.BigEndian.AppendUint32(b, v) }
 
-	put(1) // unk1 (UNVERIFIED default)
+	put(c.Style)
 	put(0) // unk2 (UNVERIFIED default)
 
 	order := [][]byte{c.Course, c.Subworld, c.Thumbnail0, c.Thumbnail1}

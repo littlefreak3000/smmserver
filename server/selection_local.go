@@ -305,6 +305,13 @@ func startSelection() {
 		globals.Logger.Warningf("Could not complete the archive levels: %s", err.Error())
 	}
 
+	// * levels imported earlier all claim to be Super Mario Bros. 3
+	if n, err := levelimport.FixStyles(database.DB, coursesDirPath); err != nil {
+		globals.Logger.Warningf("Could not correct the game style of the archive levels: %s", err.Error())
+	} else if n > 0 {
+		globals.Logger.Infof("Game style: corrected %d levels", n)
+	}
+
 	// * the difficulty values of levels imported earlier (or under another prior) follow the current prior; idempotent
 	if n, err := levelimport.RecomputeDifficulty(database.DB, 300000000); err != nil {
 		globals.Logger.Warningf("Could not update the difficulty of the archive levels: %s", err.Error())

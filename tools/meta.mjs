@@ -1,7 +1,7 @@
 // MetaBinary for SMM course objects (the `meta_binary` column / DataStoreMetaInfo.metaBinary).
 //
 // Layout from mrexodia/SMMNEX smm_metabinary.bt (big-endian, 44 bytes):
-//   u32 unk1            observed 1,2,3
+//   u32 style           game style: 0 SMB, 1 SMB3, 2 SMW, 3 NSMBU (course data 0x6A: M1, M3, MW, WU)
 //   u32 unk2            observed 0..5
 //   u32 size  course_data.cdt   chunk (compressed size)
 //   u32 size  course_data_sub   chunk
@@ -28,11 +28,17 @@ export function crc32(b) {
   let c = ~0; for (const x of b) c = t[(c ^ x) & 255] ^ (c >>> 8); return (~c) >>> 0;
 }
 
-/** chunks: { t0, cdt, sub, t1 } compressed ASH0 buffers. unk: { unk1, unk2, unk3 } (UNVERIFIED defaults). */
+export const STYLES = ['M1', 'M3', 'MW', 'WU'];
+
+function styleOf(cdt) {
+  return Math.max(0, STYLES.indexOf(decompress(cdt).toString('latin1', 0x6A, 0x6C)));
+}
+
+/** chunks: { t0, cdt, sub, t1 } compressed ASH0 buffers. unk: overrides { unk1 (the style), unk2, unk3 } (UNVERIFIED defaults). */
 export function buildMetaBinary(chunks, unk = {}) {
   const b = Buffer.alloc(META_SIZE);
   let o = 0; const put = (v) => { b.writeUInt32BE(v >>> 0, o); o += 4; };
-  put(unk.unk1 ?? 1); put(unk.unk2 ?? 0);
+  put(unk.unk1 ?? styleOf(chunks.cdt)); put(unk.unk2 ?? 0);
   for (const k of META_ORDER) put(chunks[k].length);
   put(unk.unk3 ?? 1);
   for (const k of META_ORDER) put(crc32(chunks[k]));
